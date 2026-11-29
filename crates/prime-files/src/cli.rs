@@ -201,6 +201,16 @@ pub fn run_init_language(language: &str) -> i32 {
 fn init_language_at(path: &std::path::Path, language: &str) -> Result<(), String> {
     let lang = prime_files_core::i18n::Lang::parse(language)
         .ok_or_else(|| format!("unknown language {language:?}"))?;
+    // Reinstalling by hand runs the installer interactively too, and Inno
+    // offers the language of the previous install: writing it over a language
+    // chosen later in Settings would undo the user's choice. Only the default
+    // ("auto", or no file yet) is the installer's to fill.
+    if path.exists() {
+        let (current, _) = config::load_from_path(path);
+        if !current.ui.language.eq_ignore_ascii_case("auto") {
+            return Ok(());
+        }
+    }
     config::set_value(path, "ui", "language", &format!("\"{}\"", lang.code()))
         .map_err(|error| error.to_string())?;
     let (loaded, diagnostics) = config::load_from_path(path);
@@ -278,12 +288,18 @@ mod tests {
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(loaded.ui.language, "es");
 
+        // A reinstall in another language keeps the one already chosen.
         config::set_value(&path, "theme", "mode", "\"light\"").expect("set theme.mode");
         assert_eq!(init_language_at(&path, "pt-BR"), Ok(()));
         let (loaded, diagnostics) = config::load_from_path(&path);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        assert_eq!(loaded.ui.language, "pt-BR");
+        assert_eq!(loaded.ui.language, "es", "the earlier choice stays");
         assert_eq!(loaded.theme.mode, ThemeMode::Light);
+
+        // Back on "auto", the installer's language is taken again.
+        config::set_value(&path, "ui", "language", "\"auto\"").expect("set ui.language");
+        assert_eq!(init_language_at(&path, "pt-BR"), Ok(()));
+        assert_eq!(config::load_from_path(&path).0.ui.language, "pt-BR");
 
         // A commented `[ui]` header reuses the same table instead of duplicating it.
         for sample in [

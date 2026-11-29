@@ -34,7 +34,7 @@ mode = "dark"   # "light" | "dark" | "system"
 accent = "orange"   # "orange" | "blue" | "teal" | "green" | "purple" | "pink" | "red" | hex
 
 [ui]
-default_sort = "name"      # "name" | "modified" | "size" | "kind"
+default_sort = "name"      # "name" | "modified" | "size" | "kind" | "created"
 default_sort_descending = false  # true = Z→A, maior/mais novo primeiro
 date_format = "date"       # "date" | "date_time" — 更新日時列が時刻も出す
 show_hidden = false

@@ -724,6 +724,11 @@
           "const": "kind",
           "description": "Sort by entry kind (file/directory/...).",
           "type": "string"
+        },
+        {
+          "const": "created",
+          "description": "Sort by creation time (issue #67).",
+          "type": "string"
         }
       ]
     },

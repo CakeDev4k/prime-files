@@ -4482,3 +4482,53 @@ async fn a_dirty_tab_let_go_outside_the_window_never_leaves_it(cx: &mut TestAppC
         })
         .unwrap();
 }
+
+// Issue #70: the copy opens on the original's folder, right after it, and
+// comes to the front; the tab that was after the original moves one along.
+#[gpui::test]
+async fn a_duplicated_tab_opens_beside_the_original_on_its_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_string_lossy().into_owned();
+    let window = new_explorer_page(cx);
+    window
+        .update(cx, |page, window, cx| {
+            page.test_new_tab(0, window, cx);
+            let home = super::page::home_dir();
+            let first = page.group.tab(0, 0).unwrap();
+            first.update(cx, |pane, _| pane.cwd = folder.clone());
+            // From a tab that is not the active one, as the menu can be.
+            assert_eq!(page.active_tab(0), 1);
+            page.duplicate_tab(0, 0, window, cx);
+            assert_eq!(page.tab_count(0), 3);
+            assert_eq!(page.active_tab(0), 1, "the copy comes forward");
+            assert_eq!(page.tab_cwd(0, 1, cx).as_deref(), Some(folder.as_str()), "on the same folder");
+            assert_eq!(page.tab_cwd(0, 0, cx).as_deref(), Some(folder.as_str()), "the original stays");
+            assert_eq!(page.tab_cwd(0, 2, cx).as_deref(), Some(home.as_str()), "the next tab moved along");
+        })
+        .unwrap();
+}
+
+// Issue #67: Created is a column of its own, hidden out of the box as in
+// Explorer; shown, it takes room in the table and comes back hidden from a
+// view saved before it existed.
+#[gpui::test]
+async fn the_created_column_starts_hidden_and_shows_from_the_header_menu(cx: &mut TestAppContext) {
+    let window = new_explorer(cx);
+    window
+        .update(cx, |page, _window, _cx| {
+            assert!(!page.column_visible(4));
+            assert_eq!(page.col_created_width, 0.0);
+            let without = page.total_table_width();
+            page.toggle_column(4);
+            assert!(page.column_visible(4));
+            assert!(page.col_created_width >= config::MIN_COLUMN_WIDTH);
+            assert_eq!(page.total_table_width(), without + page.col_created_width);
+            page.toggle_column(4);
+            assert!(!page.column_visible(4));
+            assert_eq!(page.total_table_width(), without);
+        })
+        .unwrap();
+    let old: super::folder_views::SavedColumns =
+        serde_json::from_str(r#"{"widths":[300,120,90,120],"hidden":[0,0,0,0]}"#).unwrap();
+    assert_eq!(old.created, None, "a view saved before the column still reads");
+}

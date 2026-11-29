@@ -2054,6 +2054,7 @@ impl SettingsPage {
                         (t!("Modificado"), ui.default_sort == SortOrder::Modified, "\"modified\""),
                         (t!("Tamanho"), ui.default_sort == SortOrder::Size, "\"size\""),
                         (t!("Tipo"), ui.default_sort == SortOrder::Kind, "\"kind\""),
+                        (t!("Criado"), ui.default_sort == SortOrder::Created, "\"created\""),
                     ],
                     ("ui", "default_sort"),
                     cx,

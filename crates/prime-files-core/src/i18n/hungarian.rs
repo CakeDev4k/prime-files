@@ -3,6 +3,8 @@
 //! survive.
 
 pub(super) static HUNGARIAN: &[(&str, &str)] = &[
+    ("Criado", "Létrehozva"),
+    ("Duplicar aba", "Lap kettőzése"),
     ("Formato da data", "Dátum formátuma"),
     ("Como a coluna Modificado mostra a data: só o dia, ou o dia e a hora.", "Hogyan jeleníti meg a Módosítva oszlop a dátumot: csak a nap, vagy a nap és az idő."),
     ("Só data", "Csak dátum"),

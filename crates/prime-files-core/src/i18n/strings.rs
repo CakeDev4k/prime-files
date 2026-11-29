@@ -4,6 +4,8 @@
 //! has a row here. Sorted by key to keep duplicates easy to spot.
 
 pub(super) static STRINGS: &[(&str, &str, &str)] = &[
+    ("Criado", "Created", "Creado"),
+    ("Duplicar aba", "Duplicate tab", "Duplicar pestaña"),
     ("Formato da data", "Date format", "Formato de fecha"),
     ("Como a coluna Modificado mostra a data: só o dia, ou o dia e a hora.", "How the Modified column shows a date: the day alone, or the day and the time.", "Cómo muestra la columna Modificado la fecha: solo el día, o el día y la hora."),
     ("Só data", "Date only", "Solo fecha"),

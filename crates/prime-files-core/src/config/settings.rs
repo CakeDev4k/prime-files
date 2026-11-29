@@ -1005,17 +1005,20 @@ pub enum SortOrder {
     Size,
     /// Sort by entry kind (file/directory/...).
     Kind,
+    /// Sort by creation time (issue #67).
+    Created,
 }
 
 impl SortOrder {
     /// Parse the `config.toml` / CLI / env spelling
-    /// (`name`/`modified`/`size`/`kind`).
+    /// (`name`/`modified`/`size`/`kind`/`created`).
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "name" => Some(Self::Name),
             "modified" => Some(Self::Modified),
             "size" => Some(Self::Size),
             "kind" => Some(Self::Kind),
+            "created" => Some(Self::Created),
             _ => None,
         }
     }
@@ -1335,7 +1338,7 @@ impl Config {
              \n\
              [ui]\n\
              language = \"auto\"   # \"auto\" (Windows region) | \"pt-BR\" | \"en\" | \"es\" | \"fr\" | \"de\" | \"it\" | \"ru\" | \"ja\" | \"zh-CN\" | \"ar\" | \"hu\"\n\
-             default_sort =\"name\"   # \"name\" | \"modified\" | \"size\" | \"kind\"\n\
+             default_sort =\"name\"   # \"name\" | \"modified\" | \"size\" | \"kind\" | \"created\"\n\
              default_sort_descending = false  # true = Z to A, largest or newest first\n\
              show_hidden = false\n\
              icon_pack = \"default\"\n\
@@ -2721,7 +2724,7 @@ mod tests {
         assert_eq!(SortOrder::parse("size"), Some(SortOrder::Size));
         assert_eq!(SortOrder::parse("kind"), Some(SortOrder::Kind));
         assert_eq!(SortOrder::parse("Size"), None);
-        assert_eq!(SortOrder::parse("created"), None);
+        assert_eq!(SortOrder::parse("created"), Some(SortOrder::Created));
     }
 
     #[test]

@@ -215,6 +215,17 @@ fn render_header_row(
                     col_modified,
                     cx,
                 ))
+                // Hidden out of the box (width 0), as Explorer's.
+                .when(page.col_created_width > 0.0, |row| {
+                    row.child(render_resizable_column_header(
+                        page,
+                        t!("Criado"),
+                        SortKey::Created,
+                        4,
+                        page.col_created_width,
+                        cx,
+                    ))
+                })
                 .child(div().w(px(col_action)).flex_shrink_0()),
         )
 }

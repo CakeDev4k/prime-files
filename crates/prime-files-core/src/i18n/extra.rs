@@ -4,6 +4,8 @@
 //! that every key has a row here and that placeholders survive.
 
 pub(super) static EXTRA: &[(&str, [&str; 6])] = &[
+    ("Criado", ["Créé", "Erstellt", "Creato", "Создан", "作成日時", "创建时间"]),
+    ("Duplicar aba", ["Dupliquer l'onglet", "Tab duplizieren", "Duplica scheda", "Дублировать вкладку", "タブを複製", "复制标签页"]),
     ("Formato da data", ["Format de la date", "Datumsformat", "Formato data", "Формат даты", "日付の形式", "日期格式"]),
     ("Como a coluna Modificado mostra a data: só o dia, ou o dia e a hora.", ["Comment la colonne Modifié affiche la date : le jour seul, ou le jour et l'heure.", "Wie die Spalte Geändert ein Datum anzeigt: nur der Tag oder Tag und Uhrzeit.", "Come la colonna Modificato mostra la data: solo il giorno o il giorno e l'ora.", "Как столбец «Изменено» показывает дату: только день или день и время.", "「更新日時」列の日付の表示形式: 日付のみ、または日付と時刻。", "“修改时间”列的日期显示方式：仅日期，或日期和时间。"]),
     ("Só data", ["Date seule", "Nur Datum", "Solo data", "Только дата", "日付のみ", "仅日期"]),

@@ -3,6 +3,8 @@
 //! survive.
 
 pub(super) static ARABIC: &[(&str, &str)] = &[
+    ("Criado", "أُنشئ"),
+    ("Duplicar aba", "تكرار علامة التبويب"),
     ("Formato da data", "تنسيق التاريخ"),
     ("Como a coluna Modificado mostra a data: só o dia, ou o dia e a hora.", "كيف يعرض عمود التعديل التاريخ: اليوم فقط، أو اليوم والوقت."),
     ("Só data", "التاريخ فقط"),

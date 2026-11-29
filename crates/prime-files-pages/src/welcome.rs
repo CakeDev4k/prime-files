@@ -466,6 +466,7 @@ impl WelcomePage {
                             (t!("Modificado"), ui.default_sort == SortOrder::Modified, "\"modified\""),
                             (t!("Tamanho"), ui.default_sort == SortOrder::Size, "\"size\""),
                             (t!("Tipo"), ui.default_sort == SortOrder::Kind, "\"kind\""),
+                            (t!("Criado"), ui.default_sort == SortOrder::Created, "\"created\""),
                         ],
                         cx,
                     ))
@@ -860,6 +861,7 @@ impl WelcomePage {
                     SortOrder::Modified => t!("Modificado"),
                     SortOrder::Size => t!("Tamanho"),
                     SortOrder::Kind => t!("Tipo"),
+                    SortOrder::Created => t!("Criado"),
                 };
                 let direction = if config.ui.default_sort_descending { t!("Decrescente") } else { t!("Crescente") };
                 vec![
@@ -1742,7 +1744,8 @@ fn sort_preview(config: &Config) -> Div {
         let key = match ui.default_sort {
             SortOrder::Name => a.name.trim_start_matches('.').to_lowercase().cmp(&b.name.trim_start_matches('.').to_lowercase()),
             // Newest first is "descending" in the listing too.
-            SortOrder::Modified => b.age.cmp(&a.age),
+            // The example files have one age: made when last changed.
+            SortOrder::Modified | SortOrder::Created => b.age.cmp(&a.age),
             SortOrder::Size => a.size.cmp(&b.size),
             SortOrder::Kind => a.kind.cmp(b.kind).then(a.name.cmp(b.name)),
         };

@@ -438,7 +438,21 @@ pub fn render(
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .child(format_date(&item.modified, page.date_format)),
-                        ),
+                        )
+                        .when(page.col_created_width > 0.0, |row| {
+                            row.child(
+                                div()
+                                    .w(px(page.col_created_width))
+                                    .pl(px(CELL_INSET))
+                                    .flex_shrink_0()
+                                    .text_sm()
+                                    .text_color(rgb(theme::fg_secondary()))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(format_date(&item.created, page.date_format)),
+                            )
+                        }),
                 ),
         )
         .children(

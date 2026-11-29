@@ -15,6 +15,7 @@ impl ExplorerPane {
             1 => self.col_type_width,
             2 => self.col_size_width,
             3 => self.col_modified_width,
+            4 => self.col_created_width,
             _ => return,
         };
 
@@ -35,6 +36,7 @@ impl ExplorerPane {
                 1 => self.col_type_width = new_width,
                 2 => self.col_size_width = new_width,
                 3 => self.col_modified_width = new_width,
+                4 => self.col_created_width = new_width,
                 _ => {}
             }
 
@@ -52,6 +54,7 @@ impl ExplorerPane {
             1 => Some(&mut self.col_type_width),
             2 => Some(&mut self.col_size_width),
             3 => Some(&mut self.col_modified_width),
+            4 => Some(&mut self.col_created_width),
             _ => None,
         }
     }
@@ -96,19 +99,20 @@ impl ExplorerPane {
                 0 => longest(entry.name.clone()),
                 1 => longest(get_file_type(&entry.name, &entry.kind)),
                 2 => longest(human_bytes(entry.size)),
-                _ => longest(format_date(&entry.modified, self.date_format)),
+                3 => longest(format_date(&entry.modified, self.date_format)),
+                _ => longest(format_date(&entry.created, self.date_format)),
             })
             .max()
             .unwrap_or(0);
-        let heading = [t!("Nome"), t!("Tipo"), t!("Tamanho"), t!("Modificado")]
+        let heading = [t!("Nome"), t!("Tipo"), t!("Tamanho"), t!("Modificado"), t!("Criado")]
             .get(column)
             .map_or(0, |label| label.chars().count() + 2);
         let indent = if column == 0 { view_name_indent() } else { 0.0 };
         let fitted = (indent + widest.max(heading) as f32 * GLYPH_WIDTH + COLUMN_PADDING)
             .clamp(config::MIN_COLUMN_WIDTH, 900.0);
         // An empty listing measures nothing but the heading, so the Modified
-        // column keeps at least what the selected format needs.
-        if column == 3 {
+        // and Created columns keep at least what the selected format needs.
+        if column >= 3 {
             fitted.max(compact_modified_width(self.date_format))
         } else {
             fitted

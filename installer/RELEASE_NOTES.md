@@ -1,3 +1,24 @@
+## Prime Files 0.3.12
+
+Explorador de arquivos para Windows, rápido, escrito em Rust.
+
+### Novidades da 0.3.12
+
+- **Analisar espaço**: veja o que ocupa um disco ou uma pasta, como no TreeSize. Pelo botão direito › Analisar espaço, ou Ctrl+Shift+S. Mostra as pastas em lista, blocos ou anéis, os maiores arquivos e o total por tipo, com filtro por nome e tamanho. Com a indexação instantânea ligada, o C: inteiro é lido em poucos segundos pela tabela do disco; sem ela, por uma leitura que é cerca de 9 vezes mais rápida que a comum.
+- **Cancelar uma cópia no meio**, pelo botão Cancelar na barra de baixo. O aviso no fim diz quantos itens chegaram a ser copiados. Ao recortar, o que não foi movido volta para a área de transferência, e colar de novo termina o serviço.
+- **Zoom no texto e no Markdown** da prévia, com títulos e blocos de código crescendo junto.
+- Um botão na prévia liga e desliga a reprodução automática do próximo vídeo ou som.
+
+### Correções da 0.3.12
+
+- Salvar um texto na prévia não arrisca mais o arquivo: o novo conteúdo é gravado inteiro antes de substituir o antigo, mantendo permissões, data de criação e atributos. Se o arquivo mudou fora do Prime Files depois de aberto, ele não é sobrescrito e aparece um aviso.
+- Salvar um texto mantém as quebras de linha que o arquivo tinha.
+- Copiar ou mover para caminhos muito longos (mais de 260 caracteres) falhava.
+- Um .psd ou .psb corrompido podia fechar o app.
+- A busca de todo o computador responde mais rápido com muitos resultados: o tamanho e a data vêm do índice, sem reler cada arquivo do disco.
+- Capas de pasta numa unidade de rede que não responde não travam mais os cliques.
+- A barra de baixo gasta menos a cada quadro em pastas muito grandes.
+
 ## Prime Files 0.3.11
 
 Explorador de arquivos para Windows, rápido, escrito em Rust.

@@ -97,6 +97,18 @@ pub fn snapshot(sink: &mut impl protocol::Sink) -> io::Result<()> {
     protocol::read(&mut BufReader::with_capacity(1 << 20, pipe), sink)
 }
 
+/// One volume's table ("C:") into `sink`. An error from a service older
+/// than the request says so, and the caller walks instead.
+pub fn table(volume: &str, sink: &mut impl protocol::TableSink) -> io::Result<()> {
+    let request = [protocol::TABLE, volume.as_bytes(), b"\n"].concat();
+    if protocol::table_request(&request).is_none() {
+        return Err(io::Error::other(format!("not a volume: {volume}")));
+    }
+    let mut pipe = connect()?;
+    pipe.write_all(&request)?;
+    protocol::read_table(&mut BufReader::with_capacity(1 << 20, pipe), sink).map(|_| ())
+}
+
 /// The string SID of the user running this program.
 pub fn current_user_sid() -> io::Result<String> {
     let mut token = HANDLE::default();

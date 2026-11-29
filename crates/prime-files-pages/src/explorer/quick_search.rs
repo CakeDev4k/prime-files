@@ -59,6 +59,12 @@ impl ExplorerPane {
             .to_string()
     }
 
+    /// Whether the content search found lines inside `path`. Asked per row
+    /// per frame.
+    pub(crate) fn has_content_matches(&self, path: &str) -> bool {
+        content_matches_in(self.search_results.as_deref(), self.deep_search.is_some(), path)
+    }
+
     /// The folder a search hit is in, relative to where the search started.
     pub(crate) fn hit_folder(&self, path: &str) -> Option<&str> {
         self.hit_folders.get(path).map(String::as_str)
@@ -237,10 +243,37 @@ fn walk(root: &str, pattern: &str, sender: &async_channel::Sender<Vec<FileEntryD
     }
 }
 
+// A search by name has no lines inside its hits, so it is answered without
+// looking: the scan below never stops early on such a list, and with 20,000
+// hits it cost 2.5 ms of every frame for the 40 rows on screen.
+fn content_matches_in(results: Option<&[SearchFileResult]>, by_name: bool, path: &str) -> bool {
+    !by_name
+        && results.is_some_and(|results| {
+            results.iter().any(|result| result.path == path && !result.matches.is_empty())
+        })
+}
+
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+    use crate::explorer::types::SearchMatch;
+
+    #[test]
+    fn only_a_content_search_has_lines_inside_a_hit() {
+        let found = SearchFileResult {
+            path: "C:\\a.txt".into(),
+            folder: String::new(),
+            filename: "a.txt".into(),
+            matches: vec![SearchMatch { line_number: 1, line_content: "x".into(), match_start: 0, match_end: 1 }],
+        };
+        let results = [found];
+        assert!(content_matches_in(Some(&results), false, "C:\\a.txt"));
+        assert!(!content_matches_in(Some(&results), false, "C:\\b.txt"));
+        assert!(!content_matches_in(None, false, "C:\\a.txt"));
+        // During a search by name the list is not walked at all.
+        assert!(!content_matches_in(Some(&results), true, "C:\\a.txt"));
+    }
 
     #[test]
     fn the_walk_finds_names_in_subfolders() {

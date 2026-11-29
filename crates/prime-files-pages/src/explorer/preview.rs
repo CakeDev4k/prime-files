@@ -228,6 +228,53 @@ fn read_unless_binary(path: &str, image: bool) -> std::io::Result<Option<Vec<u8>
     Ok(Some(bytes))
 }
 
+/// `edited` (which the editor holds with `\n`) with the line endings the file
+/// had. A line nobody touched keeps its own, so saving one word in a file with
+/// mixed endings does not rewrite all of them; a new line takes the file's
+/// most common one.
+fn with_original_line_endings(original: &str, edited: &str) -> String {
+    fn split(text: &str) -> Vec<(&str, &str)> {
+        text.split_inclusive('\n')
+            .map(|line| match line.strip_suffix("\r\n") {
+                Some(content) => (content, "\r\n"),
+                None => match line.strip_suffix('\n') {
+                    Some(content) => (content, "\n"),
+                    None => (line, ""),
+                },
+            })
+            .collect()
+    }
+    let before = split(original);
+    let normalized = edited.replace("\r\n", "\n");
+    let after = split(&normalized);
+    let windows_endings = before.iter().filter(|(_, ending)| *ending == "\r\n").count();
+    let unix_endings = before.iter().filter(|(_, ending)| *ending == "\n").count();
+    let common = if windows_endings > unix_endings { "\r\n" } else { "\n" };
+    let same_start = before.iter().zip(&after).take_while(|(old, new)| old.0 == new.0).count();
+    let same_end = before[same_start..]
+        .iter()
+        .rev()
+        .zip(after[same_start..].iter().rev())
+        .take_while(|(old, new)| old.0 == new.0)
+        .count();
+    let mut result = String::with_capacity(normalized.len() + after.len());
+    for (index, (content, ending)) in after.iter().enumerate() {
+        result.push_str(content);
+        if ending.is_empty() {
+            continue;
+        }
+        let kept = if index < same_start {
+            before[index].1
+        } else if index >= after.len() - same_end {
+            before[index + before.len() - after.len()].1
+        } else {
+            ""
+        };
+        result.push_str(if kept.is_empty() { common } else { kept });
+    }
+    result
+}
+
 /// Computes the byte offset of the start of the given 0-based line index,
 /// accounting for `\n` and `\r\n` line endings.
 fn line_start_offset(text: &str, target_line: usize) -> Option<usize> {
@@ -496,6 +543,7 @@ impl ExplorerPane {
         self.preview_editing = false;
         self.preview_dirty = false;
         self.preview_saveable = false;
+        self.preview_stamp = None;
         self.preview_editor_changes = None;
         self.preview_path = None;
     }
@@ -520,7 +568,12 @@ impl ExplorerPane {
         super::view::preview::prefetch_neighbours(self, &path, edge, cx);
         let read_task = cx.background_spawn({
             let path = path.clone();
-            async move { read_preview(&path, show_hidden, edge) }
+            async move {
+                // Before the read: a change that lands during it is then
+                // seen as a change, never taken for what was read.
+                let stamp = prime_files_services::fs::ops::file_stamp(std::path::Path::new(&path));
+                (stamp, read_preview(&path, show_hidden, edge))
+            }
         });
 
         // Held, not detached: the next preview replaces it, which drops the
@@ -531,12 +584,13 @@ impl ExplorerPane {
             move |this: gpui::WeakEntity<ExplorerPane>, cx: &mut AsyncWindowContext| {
                 let mut cx = cx.clone();
                 async move {
-                    let outcome = read_task.await;
+                    let (stamp, outcome) = read_task.await;
                     if let Err(error) = this.update_in(&mut cx, |this, window, cx| {
                         // Skip if a newer preview was requested while we were reading.
                         if this.preview_path.as_deref() != Some(path.as_str()) {
                             return;
                         }
+                        this.preview_stamp = stamp;
                         this.apply_preview_outcome(path, outcome, window, cx);
                     }) {
                         tracing::debug!("Preview update skipped: {error}");
@@ -723,23 +777,35 @@ impl ExplorerPane {
         let (Some(path), Some(editor)) = (self.preview_path.clone(), self.preview_editor.clone()) else {
             return;
         };
-        if !self.preview_saveable {
+        if !self.preview_saveable || self.preview_saving {
             return;
         }
+        use prime_files_services::fs::ops::{SaveError, save_text};
+        let Some(stamp) = self.preview_stamp else {
+            self.set_status(
+                super::types::StatusLevel::Error,
+                t!("O arquivo mudou fora do Prime Files e não foi salvo. Reabra para editar.").to_string(),
+            );
+            cx.notify();
+            return;
+        };
         let text = editor.read(cx).text(cx);
-        let written = if self.preview_crlf { text.replace("\r\n", "\n").replace('\n', "\r\n") } else { text.clone() };
+        let written = with_original_line_endings(self.preview_text.as_deref().unwrap_or_default(), &text);
+        self.preview_saving = true;
         let write = cx.background_spawn({
             let path = path.clone();
-            #[allow(clippy::disallowed_methods)]
-            async move { std::fs::write(&path, written) }
+            let written = written.clone();
+            async move { save_text(std::path::Path::new(&path), written.as_bytes(), stamp) }
         });
         cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
             let result = write.await;
             this.update(cx, |pane, cx| {
+                pane.preview_saving = false;
                 match result {
-                    Ok(()) => {
+                    Ok(stamp) => {
                         if pane.preview_path.as_deref() == Some(path.as_str()) {
-                            pane.preview_text = Some(text);
+                            pane.preview_text = Some(written);
+                            pane.preview_stamp = Some(stamp);
                             pane.preview_dirty = false;
                         }
                         pane.set_status(
@@ -747,7 +813,11 @@ impl ExplorerPane {
                             prime_files_core::tf!("Salvo: {name}", name = std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()),
                         );
                     }
-                    Err(error) => pane.set_status(
+                    Err(SaveError::Changed) => pane.set_status(
+                        super::types::StatusLevel::Error,
+                        t!("O arquivo mudou fora do Prime Files e não foi salvo. Reabra para editar.").to_string(),
+                    ),
+                    Err(SaveError::Failed(error)) => pane.set_status(
                         super::types::StatusLevel::Error,
                         prime_files_core::tf!("Não foi possível salvar: {error}", error = error),
                     ),
@@ -793,6 +863,17 @@ impl ExplorerPane {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_keeps_the_line_endings_of_lines_nobody_touched() {
+        assert_eq!(with_original_line_endings("a\r\nb\nc\r\n", "a\nB\nc\n"), "a\r\nB\r\nc\r\n");
+        assert_eq!(with_original_line_endings("a\nb\r\nc\n", "a\nb\nc\nd"), "a\nb\r\nc\nd");
+        assert_eq!(with_original_line_endings("a\nb\r\nc\n", "x\na\nb\r\nc\n"), "x\na\nb\r\nc\n");
+        assert_eq!(with_original_line_endings("a\r\nb\r\n", "a\n"), "a\r\n");
+        assert_eq!(with_original_line_endings("sem fim", "sem fim\noutra"), "sem fim\noutra");
+        assert_eq!(with_original_line_endings("", "novo\n"), "novo\n");
+        assert_eq!(with_original_line_endings("a\r\n", ""), "");
+    }
 
     #[test]
     fn prettify_reindents_minified_json_only() {

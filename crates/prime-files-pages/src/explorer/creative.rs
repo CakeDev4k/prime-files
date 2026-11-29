@@ -95,6 +95,11 @@ fn fit(width: u32, height: u32, edge: u32) -> (u32, u32, u32) {
     (width.div_ceil(step), height.div_ceil(step), step)
 }
 
+// The format's own ceilings (PSB). Past them the header is not a document, and
+// the sizes below are what the reader would go on to allocate.
+const PSD_MAX_EDGE: u32 = 300_000;
+const PSD_MAX_CHANNELS: usize = 56;
+
 /// Photoshop's flattened image, at the end of the file. Channels are stored
 /// one after another (all of red, then green…), each row either raw or
 /// PackBits-compressed; the rows kept are decoded and sampled into the
@@ -131,7 +136,26 @@ fn psd(path: &str, edge: u32) -> Result<Creative, String> {
         32 => 4,
         _ => return Err(format!("{depth}-bit images are not read")),
     };
+    if width > PSD_MAX_EDGE || height > PSD_MAX_EDGE || channels > PSD_MAX_CHANNELS {
+        return Err("not a valid Photoshop header".into());
+    }
     let row_bytes = width as usize * bytes_per_sample;
+    // Checked against the file before anything is allocated: the header is
+    // whatever the file says, and a failed allocation ends the process rather
+    // than returning an error. A 40-byte file asked for 2 PB here.
+    let position = file.stream_position().map_err(|error| error.to_string())?;
+    let file_length = file.get_ref().metadata().map_err(|error| error.to_string())?.len();
+    let available = file_length.saturating_sub(position);
+    let rows = height as u64 * channels as u64;
+    let row_table = rows * if big { 4 } else { 2 };
+    let promised = match compression {
+        0 => rows * row_bytes as u64,
+        1 => row_table,
+        _ => 0,
+    };
+    if promised > available {
+        return Err("the file is shorter than its header says".into());
+    }
     let (out_width, out_height, step) = fit(width, height, edge);
     // Which channels make the picture, by colour mode: RGB (3), CMYK (4),
     // grayscale and the rest (1); one more is the alpha when present.
@@ -148,6 +172,10 @@ fn psd(path: &str, edge: u32) -> Result<Creative, String> {
         let mut lengths = Vec::with_capacity(total_rows);
         for _ in 0..total_rows {
             lengths.push(if big { read_u32(&mut file)? as usize } else { read_u16(&mut file)? as usize });
+        }
+        let packed_total: u64 = lengths.iter().map(|length| *length as u64).sum();
+        if packed_total > available - row_table {
+            return Err("the file is shorter than its row table says".into());
         }
         lengths
     } else if compression == 0 {
@@ -559,6 +587,46 @@ mod tests {
             panic!("not a picture");
         };
         assert_eq!((width, height), (2, 1));
+    }
+
+    fn psd_header(channels: u16, height: u32, width: u32, compression: u16) -> Vec<u8> {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"8BPS");
+        file.extend_from_slice(&1u16.to_be_bytes());
+        file.extend_from_slice(&[0; 6]);
+        file.extend_from_slice(&channels.to_be_bytes());
+        file.extend_from_slice(&height.to_be_bytes());
+        file.extend_from_slice(&width.to_be_bytes());
+        file.extend_from_slice(&8u16.to_be_bytes());
+        file.extend_from_slice(&3u16.to_be_bytes());
+        file.extend_from_slice(&[0; 12]);
+        file.extend_from_slice(&compression.to_be_bytes());
+        file
+    }
+
+    #[test]
+    fn a_header_promising_more_than_the_file_holds_is_refused() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let path = folder.path().join("a.psd");
+        for header in [
+            psd_header(u16::MAX, u32::MAX, 1, 0),
+            psd_header(3, 200_000, 200_000, 0),
+            psd_header(3, 200_000, 200_000, 1),
+        ] {
+            std::fs::write(&path, header).expect("write");
+            assert!(read(&path.to_string_lossy(), 512).is_err());
+        }
+    }
+
+    #[test]
+    fn a_row_table_promising_more_than_the_file_holds_is_refused() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let path = folder.path().join("a.psd");
+        let mut file = psd_header(1, 1, 4, 1);
+        file.extend_from_slice(&u16::MAX.to_be_bytes());
+        file.extend_from_slice(&[0; 4]);
+        std::fs::write(&path, file).expect("write");
+        assert!(read(&path.to_string_lossy(), 512).is_err());
     }
 
     #[test]

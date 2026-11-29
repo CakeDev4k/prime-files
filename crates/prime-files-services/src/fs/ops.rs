@@ -22,11 +22,84 @@ use std::path::{Component, Path, PathBuf};
 /// copy ends, an archive program reads half of it and calls it corrupt — the
 /// same file opens fine a minute later. That was reported on 06/11/2026.
 pub mod transfers {
+    use std::cell::Cell;
     use std::collections::HashMap;
+    use std::marker::PhantomData;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{LazyLock, Mutex, PoisonError};
 
     static ACTIVE: LazyLock<Mutex<HashMap<PathBuf, (u64, u64)>>> = LazyLock::new(Default::default);
+
+    // Counted rather than a flag: nothing has to clear it, so a batch that
+    // starts after a cancel cannot inherit it.
+    static CANCELS: AtomicU64 = AtomicU64::new(0);
+    static BATCHES: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        // What `CANCELS` read when this thread's batch began.
+        static BATCH: Cell<Option<u64>> = const { Cell::new(None) };
+        static STOPPABLE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A batch of copies the person can cancel, on the thread that runs it.
+    pub struct Batch {
+        // Tied to the thread whose `BATCH` it set.
+        _on_this_thread: PhantomData<*const ()>,
+    }
+
+    impl Batch {
+        /// Starts one; dropping it ends it.
+        pub fn begin() -> Self {
+            BATCH.set(Some(CANCELS.load(Ordering::SeqCst)));
+            BATCHES.fetch_add(1, Ordering::SeqCst);
+            Self { _on_this_thread: PhantomData }
+        }
+
+        /// Cancels only this thread's batch: a test beside others that are
+        /// running must not stop theirs.
+        #[doc(hidden)]
+        pub fn cancel_on_this_thread(&self) {
+            BATCH.set(Some(u64::MAX));
+        }
+    }
+
+    impl Drop for Batch {
+        fn drop(&mut self) {
+            BATCH.set(None);
+            BATCHES.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Runs `work` as copying that a cancel may stop. Everything outside it
+    /// runs to the end, on purpose: putting back the file an overwrite moved
+    /// aside is also a copy across some drives, and stopping that one would
+    /// lose the original.
+    pub fn stoppable<R>(work: impl FnOnce() -> R) -> R {
+        let previous = STOPPABLE.replace(true);
+        let result = work();
+        STOPPABLE.set(previous);
+        result
+    }
+
+    /// Whether this thread's batch was cancelled.
+    pub fn batch_cancelled() -> bool {
+        BATCH.get().is_some_and(|began| began != CANCELS.load(Ordering::SeqCst))
+    }
+
+    pub(super) fn should_stop() -> bool {
+        STOPPABLE.get() && batch_cancelled()
+    }
+
+    /// Cancels every batch running now.
+    pub fn cancel_all() {
+        CANCELS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Whether there is a copy under way that [`cancel_all`] would stop.
+    pub fn can_cancel() -> bool {
+        BATCHES.load(Ordering::SeqCst) > 0 && !active().is_empty()
+    }
 
     fn active() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (u64, u64)>> {
         ACTIVE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -876,7 +949,7 @@ fn copy_file_claiming(from: &Path, to: &Path) -> ClaimResult<()> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
-        COPYPROGRESSROUTINE_PROGRESS, LPPROGRESS_ROUTINE_CALLBACK_REASON, PROGRESS_CONTINUE,
+        COPYPROGRESSROUTINE_PROGRESS, LPPROGRESS_ROUTINE_CALLBACK_REASON, PROGRESS_CANCEL, PROGRESS_CONTINUE,
     };
 
     // Called by CopyFileExW after each chunk, on this same thread.
@@ -894,9 +967,14 @@ fn copy_file_claiming(from: &Path, to: &Path) -> ClaimResult<()> {
         // SAFETY: `data` is the `Transfer` below, alive for the whole call.
         let transfer = unsafe { &*data.cast::<transfers::Transfer>() };
         transfer.update(transferred.max(0) as u64, total.max(0) as u64);
-        PROGRESS_CONTINUE
+        // On the thread that started the copy, so its batch is the one asked.
+        // Windows removes what it wrote and answers ERROR_REQUEST_ABORTED.
+        if transfers::should_stop() { PROGRESS_CANCEL } else { PROGRESS_CONTINUE }
     }
 
+    if transfers::should_stop() {
+        return Err(ClaimFailure::untouched(std::io::Error::from_raw_os_error(ERROR_REQUEST_ABORTED)));
+    }
     let (source, destination) = (wide(from), wide(to));
     let transfer = transfers::Transfer::start(to);
     // SAFETY: both buffers are NUL-terminated UTF-16 and outlive the call, as
@@ -1126,11 +1204,45 @@ fn rename_no_replace(src: &Path, dst: &Path) -> Option<std::io::Result<()>> {
     Some(moved.map_err(win32_io_error))
 }
 
-/// NUL-terminated UTF-16 for a Win32 call.
+// What Windows answers a copy stopped by its progress routine.
+#[cfg(windows)]
+const ERROR_REQUEST_ABORTED: i32 = 1235;
+
+/// Whether `error` is a copy the person cancelled, and nothing worse.
+pub fn was_cancelled(error: &Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(error, Error::Io(io) if io.raw_os_error() == Some(ERROR_REQUEST_ABORTED))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+/// NUL-terminated UTF-16 for a Win32 call, in the `\\?\` form once the path
+/// nears `MAX_PATH`. `std::fs` does this by itself; a direct `CopyFileExW` or
+/// `MoveFileExW` does not, and without `longPathAware` in the manifest (which
+/// also needs a machine-wide registry switch) a 348-character path answered
+/// ERROR_PATH_NOT_FOUND.
 #[cfg(windows)]
 fn wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
+    // Below 260 because a directory's limit is 248 and a name is added to it.
+    const PLAIN_LIMIT: usize = 240;
+    let plain = || path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    // `\\?\` turns off Windows' parsing, so `..` and `/` must be gone first.
+    let Ok(absolute) = std::path::absolute(path) else {
+        return plain();
+    };
+    let units: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    let starts = |text: &str| units.starts_with(&text.encode_utf16().collect::<Vec<u16>>());
+    if units.len() < PLAIN_LIMIT || starts(r"\\?\") || starts(r"\\.\") {
+        return plain();
+    }
+    let (prefix, rest) = if starts(r"\\") { (r"\\?\UNC\", &units[2..]) } else { (r"\\?\", &units[..]) };
+    prefix.encode_utf16().chain(rest.iter().copied()).chain(Some(0)).collect()
 }
 
 // The HRESULT wraps the Win32 code (0x8007xxxx, negative as an i32);
@@ -1227,6 +1339,152 @@ fn is_cross_device(error: &std::io::Error) -> bool {
 #[cfg(not(any(unix, windows)))]
 fn is_cross_device(_error: &std::io::Error) -> bool {
     false
+}
+
+/// What a file was when it was read, to notice that it changed before writing
+/// over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// The stamp of the file at `path`, if it can be read.
+#[allow(clippy::disallowed_methods)]
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileStamp { length: metadata.len(), modified: metadata.modified().ok() })
+}
+
+/// Why [`save_text`] wrote nothing.
+#[derive(Debug)]
+pub enum SaveError {
+    /// Something else changed the file since it was read.
+    Changed,
+    /// The write failed; the original is as it was.
+    Failed(std::io::Error),
+}
+
+impl From<std::io::Error> for SaveError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Replaces the contents of the file at `path` with `bytes`, unless it is no
+/// longer what `read_as` saw.
+///
+/// `fs::write` empties the file before writing, so a full disk or a power cut
+/// in the middle takes the person's document with it. Here the new text is
+/// whole on disk, under another name, before the original is touched.
+#[allow(clippy::disallowed_methods)]
+pub fn save_text(path: &Path, bytes: &[u8], read_as: FileStamp) -> std::result::Result<FileStamp, SaveError> {
+    use std::io::Write as _;
+    if file_stamp(path) != Some(read_as) {
+        return Err(SaveError::Changed);
+    }
+    // Through a link: the file behind it is the one being edited.
+    let target = fs::canonicalize(path)?;
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(std::io::Error::other("the path names no file").into());
+    };
+    let name = name.to_string_lossy();
+    let scratch = parent.join(unique_name(parent, &format!(".{name}.prime-files-save")));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
+        options.attributes(FILE_ATTRIBUTE_HIDDEN);
+    }
+    let written = options.open(&scratch).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    let swapped = written.and_then(|()| swap_in(&target, &scratch, bytes));
+    if fs::symlink_metadata(&scratch).is_ok()
+        && let Err(error) = fs::remove_file(&scratch)
+    {
+        tracing::warn!("could not remove {}: {error}", scratch.display());
+    }
+    swapped?;
+    file_stamp(path).ok_or_else(|| std::io::Error::other("the saved file cannot be read").into())
+}
+
+// `ReplaceFileW` rather than a rename: it keeps the original's permissions,
+// creation date, attributes and alternate streams.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn swap_in(target: &Path, scratch: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+    };
+    use windows::core::PCWSTR;
+
+    let file = fs::File::open(target)?;
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the call and `information` outlives it.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut information) }.map_err(win32_io_error)?;
+    drop(file);
+    // A new file at this name would part it from its other hard links.
+    if information.nNumberOfLinks > 1 {
+        return write_keeping_a_copy(target, bytes);
+    }
+    let (replaced, replacement) = (wide(target), wide(scratch));
+    // SAFETY: both buffers are NUL-terminated UTF-16 and outlive the call.
+    let result = unsafe {
+        ReplaceFileW(
+            PCWSTR(replaced.as_ptr()),
+            PCWSTR(replacement.as_ptr()),
+            PCWSTR::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS,
+            None,
+            None,
+        )
+    };
+    match result.map_err(win32_io_error) {
+        Ok(()) => Ok(()),
+        // Virtual drives (Google Drive among them) may not implement it.
+        // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER.
+        Err(error) if matches!(error.raw_os_error(), Some(1 | 50 | 87)) => write_keeping_a_copy(target, bytes),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(windows))]
+fn swap_in(target: &Path, scratch: &Path, _bytes: &[u8]) -> std::io::Result<()> {
+    fs::rename(scratch, target)
+}
+
+// Where the file has to be written in place. The caller already proved there
+// is room for the new text; the old one stays beside it until this is done.
+#[cfg(windows)]
+#[allow(clippy::disallowed_methods)]
+fn write_keeping_a_copy(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(std::io::Error::other("the path names no file"));
+    };
+    let name = name.to_string_lossy();
+    let kept = parent.join(unique_name(parent, &format!(".{name}.prime-files-old")));
+    fs::copy(target, &kept)?;
+    let written = fs::OpenOptions::new().write(true).truncate(true).open(target).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        return match fs::copy(&kept, target) {
+            Ok(_) => {
+                fs::remove_file(&kept)?;
+                Err(error)
+            }
+            Err(_) => Err(std::io::Error::other(format!("{error}; the original is in {}", kept.display()))),
+        };
+    }
+    fs::remove_file(&kept)
 }
 
 /// Renames `src` to `new_name` within its current directory, returning the new
@@ -2030,6 +2288,147 @@ mod tests {
         assert_eq!(kind, MoveKind::Rename);
         assert!(!src.exists());
         assert_eq!(fs::read_to_string(&dst).unwrap(), "payload");
+    }
+
+    #[cfg(windows)]
+    fn deep_folder(root: &Path) -> PathBuf {
+        let mut folder = root.to_path_buf();
+        for _ in 0..7 {
+            folder.push("pasta_com_nome_comprido_".repeat(2));
+        }
+        fs::create_dir_all(&folder).unwrap();
+        assert!(folder.as_os_str().len() > 300);
+        folder
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_and_move_reach_a_path_past_max_path() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = deep_folder(root.path());
+        let source = folder.join("a.txt");
+        fs::write(&source, "conteúdo").unwrap();
+        let copy = folder.join("b.txt");
+        copy_path_no_replace(&source, &copy).unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "conteúdo");
+        let moved = folder.join("c.txt");
+        assert_eq!(move_path_no_replace(&copy, &moved).unwrap(), MoveKind::Rename);
+        assert!(!copy.exists());
+        assert_eq!(fs::read_to_string(&moved).unwrap(), "conteúdo");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_long_form_is_only_for_long_paths() {
+        let short = Path::new(r"C:\pasta\a.txt");
+        assert_eq!(String::from_utf16_lossy(&wide(short)), "C:\\pasta\\a.txt\0");
+        let long = format!(r"\\servidor\pasta\{}", "n".repeat(300));
+        assert!(String::from_utf16_lossy(&wide(Path::new(&long))).starts_with(r"\\?\UNC\servidor\pasta\"));
+        let dotted = format!(r"C:\pasta\..\{}", "n".repeat(300));
+        let dotted = String::from_utf16_lossy(&wide(Path::new(&dotted)));
+        assert!(dotted.starts_with(r"\\?\C:\n"), "{dotted}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cancelled_batch_copies_nothing_more_and_leaves_the_source() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("a.bin");
+        fs::write(&source, [7u8; 4096]).unwrap();
+        let batch = transfers::Batch::begin();
+        batch.cancel_on_this_thread();
+        let destination = root.path().join("b.bin");
+        let failure = transfers::stoppable(|| copy_path_no_replace(&source, &destination)).unwrap_err();
+        assert!(was_cancelled(&failure.into_error()));
+        assert!(!destination.exists());
+        assert!(source.exists());
+        // Outside `stoppable` is what an overwrite's rollback runs as.
+        copy_path_no_replace(&source, &destination).unwrap();
+        assert!(destination.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_cancelled_midway_leaves_no_partial_file() {
+        const SIZE: u64 = 512 * 1024 * 1024;
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("grande.bin");
+        fs::File::create(&source).unwrap().set_len(SIZE).unwrap();
+        let destination = root.path().join("copia.bin");
+        let _batch = transfers::Batch::begin();
+        // Waits for the copy to be listed, so the cancel lands inside
+        // `CopyFileExW` and not at the check before it. The only other batch
+        // in this crate's tests is already cancelled.
+        let stopper = std::thread::spawn({
+            let destination = destination.clone();
+            move || {
+                while transfers::progress(&destination).is_none() {
+                    std::thread::yield_now();
+                }
+                transfers::cancel_all();
+            }
+        });
+        let failure = transfers::stoppable(|| copy_path_no_replace(&source, &destination)).unwrap_err();
+        stopper.join().unwrap();
+        assert!(was_cancelled(&failure.into_error()));
+        assert!(!destination.exists());
+        assert_eq!(fs::metadata(&source).unwrap().len(), SIZE);
+    }
+
+    #[test]
+    fn saving_replaces_the_text_and_leaves_nothing_beside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("nota.md");
+        fs::write(&path, "antes").unwrap();
+        let stamp = file_stamp(&path).unwrap();
+        let after = save_text(&path, "depois, mais longo".as_bytes(), stamp).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "depois, mais longo");
+        assert_eq!(Some(after), file_stamp(&path));
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn saving_refuses_a_file_something_else_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("nota.md");
+        fs::write(&path, "antes").unwrap();
+        let stamp = file_stamp(&path).unwrap();
+        fs::write(&path, "de outro programa").unwrap();
+        assert!(matches!(save_text(&path, b"meu", stamp), Err(SaveError::Changed)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "de outro programa");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saving_keeps_a_file_joined_to_its_hard_link() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("nota.md");
+        let link = root.path().join("outro nome.md");
+        fs::write(&path, "antes").unwrap();
+        fs::hard_link(&path, &link).unwrap();
+        let stamp = file_stamp(&path).unwrap();
+        save_text(&path, b"depois", stamp).unwrap();
+        assert_eq!(fs::read_to_string(&link).unwrap(), "depois");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saving_keeps_the_read_only_refusal_and_the_text() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("nota.md");
+        fs::write(&path, "antes").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions.clone()).unwrap();
+        let stamp = file_stamp(&path).unwrap();
+        assert!(save_text(&path, b"depois", stamp).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "antes");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
     }
 
     #[test]

@@ -78,10 +78,12 @@ enum Command {
     NewGroupWithPlace,
     ConvertWithFilee,
     SortCreated,
+    AnalyzeStorage,
+    AnalyzeStorageHere,
 }
 
 impl Command {
-    const ALL: [Command; 61] = [
+    const ALL: [Command; 63] = [
         Command::ViewList,
         Command::ViewGrid,
         Command::ViewTree,
@@ -143,6 +145,8 @@ impl Command {
         Command::NewGroupWithPlace,
         Command::ConvertWithFilee,
         Command::SortCreated,
+        Command::AnalyzeStorage,
+        Command::AnalyzeStorageHere,
     ];
 
     fn from_id(id: u32) -> Option<Self> {
@@ -194,6 +198,7 @@ pub(crate) fn menu_entry_info(id: &str) -> Option<(&'static str, &'static str)> 
         "tags" => (t!("Tags"), "icons/tag.svg"),
         "windows" => (t!("Itens do Windows"), "icons/app-window.svg"),
         "filee" => (t!("Converter com Filee"), "icons/refresh-cw.svg"),
+        "storage" => (t!("Analisar espaço"), "icons/database.svg"),
         "more_options" => (t!("Mostrar mais opções"), "icons/ellipsis.svg"),
         "customize" => (t!("Personalizar este menu…"), "icons/settings.svg"),
         _ => return None,
@@ -558,6 +563,12 @@ impl ExplorerPane {
                         }
                         "properties" => Entry::command(Command::Properties as u32, t!("Propriedades"))
                             .with_icon("icons/info.svg"),
+                        // A folder or drive on disk, alone: what the analysis reads.
+                        "storage" if paths.len() == 1 && self.storage_target().is_some_and(|target| paths.iter().any(|path| super::same_path(path, &target))) => {
+                            Entry::command(Command::AnalyzeStorage as u32, t!("Analisar espaço"))
+                                .with_icon("icons/database.svg")
+                                .with_shortcut(keys_of(Action::AnalyzeStorage))
+                        }
                         "tags" => {
                             // Ticked when every selected item has it; a click
                             // puts it on all of them, or takes it off all.
@@ -886,6 +897,7 @@ impl ExplorerPane {
                         Some(Command::ColumnModified) => self.toggle_column(3),
                         _ => {}
                     }
+                    self.remember_folder_view(cx);
                 }
                 cx.notify();
             }
@@ -1258,7 +1270,7 @@ impl ExplorerPane {
         let theme = theme_mode();
         let sort = |command, label, key| Entry::radio(command as u32, label, self.sort_key == key);
         let group = |command, label, by| Entry::radio(command as u32, label, self.group_by == by);
-        vec![
+        let mut entries = vec![
             Entry::submenu(
                 t!("Exibir"),
                 vec![
@@ -1386,7 +1398,15 @@ impl ExplorerPane {
                 programs
             })
             .with_icon("icons/external-link.svg"),
-        ]
+        ];
+        if super::view::storage::on_disk(&self.cwd) {
+            entries.push(
+                Entry::command(Command::AnalyzeStorageHere as u32, t!("Analisar o espaço desta pasta"))
+                    .with_icon("icons/database.svg")
+                    .with_shortcut(keys_of(Action::AnalyzeStorage)),
+            );
+        }
+        entries
     }
 
     fn apply_menu_choice(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
@@ -1517,15 +1537,20 @@ impl ExplorerPane {
             Command::SortSize => self.set_sort(SortKey::Size, self.sort_asc, cx),
             Command::SortModified => self.set_sort(SortKey::Modified, self.sort_asc, cx),
             Command::SortCreated => self.set_sort(SortKey::Created, self.sort_asc, cx),
+            Command::AnalyzeStorage => self.analyze_storage_here(cx),
+            Command::AnalyzeStorageHere => {
+                let here = self.cwd.clone();
+                self.analyze_storage(here, cx);
+            }
             Command::SortAscending => self.set_sort(self.sort_key, true, cx),
             Command::SortDescending => self.set_sort(self.sort_key, false, cx),
             Command::Refresh => self.reload(cx),
             Command::Paste => self.paste_into_cwd(window, cx),
             Command::NewFolder => self.create_new_folder(window, cx),
-            Command::GroupNone => self.set_group_by(GroupBy::None),
-            Command::GroupKind => self.set_group_by(GroupBy::Kind),
-            Command::GroupModified => self.set_group_by(GroupBy::Modified),
-            Command::GroupSize => self.set_group_by(GroupBy::Size),
+            Command::GroupNone => self.set_group_by(GroupBy::None, cx),
+            Command::GroupKind => self.set_group_by(GroupBy::Kind, cx),
+            Command::GroupModified => self.set_group_by(GroupBy::Modified, cx),
+            Command::GroupSize => self.set_group_by(GroupBy::Size, cx),
             Command::Cut => self.cut_selection(cx),
             Command::Copy => self.copy_selection(cx),
             Command::Delete => self.trash_selection(cx),
@@ -1597,7 +1622,7 @@ impl ExplorerPane {
         }
     }
 
-    fn write_config(&mut self, section: &'static str, key: &'static str, value: String, cx: &mut Context<Self>) {
+    pub(super) fn write_config(&mut self, section: &'static str, key: &'static str, value: String, cx: &mut Context<Self>) {
         let path = config::paths::config_file();
         let write = cx.background_spawn(async move { config::set_value(&path, section, key, &value) });
         cx.spawn(async move |this: WeakEntity<Self>, cx| {

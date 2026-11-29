@@ -25,6 +25,9 @@ const ATTRIBUTE_LIST: u32 = 0x20;
 const FILE_NAME: u32 = 0x30;
 const DATA: u32 = 0x80;
 const END: u32 = 0xFFFF_FFFF;
+// Flags of a non-resident attribute.
+const COMPRESSED: u16 = 0x0001;
+const SPARSE: u16 = 0x8000;
 const IN_USE: u16 = 1;
 const DIRECTORY: u16 = 2;
 // The 8.3 alias of a name that has a long one: the same entry again.
@@ -39,6 +42,10 @@ pub struct Info {
     pub dir: bool,
     /// Bytes of its unnamed data stream.
     pub size: u64,
+    /// Bytes that stream takes on the volume: whole clusters, less what
+    /// compression saves and sparse ranges skip; none when it is kept
+    /// inside the record.
+    pub allocated: u64,
     /// Last write, whole seconds since 1970; 0 when unknown.
     pub modified: u32,
 }
@@ -191,16 +198,25 @@ pub fn parse_record(table: &mut Table, number: u64, record: &mut [u8]) {
                 // A non-resident stream in several extents has its sizes in
                 // the first one only.
                 let size = if resident {
-                    u32_at(attribute, 0x10).map(u64::from)
+                    u32_at(attribute, 0x10).map(|size| (u64::from(size), 0))
                 } else if u64_at(attribute, 0x10) == Some(0) {
-                    u64_at(attribute, 0x30)
+                    // A compressed or sparse stream says what it really
+                    // holds at 0x40; otherwise the allocation at 0x28 is it.
+                    let flags = u16_at(attribute, 0x0C).unwrap_or(0);
+                    let allocated = if flags & (COMPRESSED | SPARSE) != 0 {
+                        u64_at(attribute, 0x40).or_else(|| u64_at(attribute, 0x28))
+                    } else {
+                        u64_at(attribute, 0x28)
+                    };
+                    u64_at(attribute, 0x30).map(|size| (size, allocated.unwrap_or(size)))
                 } else {
                     None
                 };
-                if let Some(size) = size
+                if let Some((size, allocated)) = size
                     && let Some(info) = table.info(owner)
                 {
                     info.size = size;
+                    info.allocated = allocated;
                 }
             }
             _ => {}
@@ -308,6 +324,16 @@ fn skipped(lowered: &str) -> bool {
 
 /// The volume's names as a tree from its root, parents first.
 pub fn tree(table: &Table, root: &str, policy: &Policy) -> crate::protocol::Volume {
+    tree_with(table, root, policy, false)
+}
+
+/// [`tree`] with each file's bytes on the disk and record number, for a
+/// table.
+pub fn detailed_tree(table: &Table, root: &str, policy: &Policy) -> crate::protocol::Volume {
+    tree_with(table, root, policy, true)
+}
+
+fn tree_with(table: &Table, root: &str, policy: &Policy, detailed: bool) -> crate::protocol::Volume {
     let count = table.records.len();
     // Children by folder, without a vector per folder: count, then fill.
     let mut first = vec![0u32; count + 1];
@@ -352,7 +378,12 @@ pub fn tree(table: &Table, root: &str, policy: &Policy) -> crate::protocol::Volu
                 continue;
             };
             let text = table.name(name);
-            let child_index = volume.push(index, text, info.dir, if info.dir { 0 } else { info.size }, info.modified);
+            let (size, allocated) = if info.dir { (0, 0) } else { (info.size, info.allocated) };
+            let child_index = if detailed {
+                volume.push_detailed(index, text, info.dir, size, allocated, name.record, info.modified)
+            } else {
+                volume.push(index, text, info.dir, size, info.modified)
+            };
             if !info.dir || visited[name.record as usize] {
                 continue;
             }
@@ -531,7 +562,9 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn big_data(self, size: u64, runs: &[u8]) -> Self {
-            let header: Vec<(usize, Vec<u8>)> = vec![(0x30, size.to_le_bytes().to_vec())];
+            let allocated = size.next_multiple_of(4096);
+            let header: Vec<(usize, Vec<u8>)> =
+                vec![(0x28, allocated.to_le_bytes().to_vec()), (0x30, size.to_le_bytes().to_vec())];
             let header: Vec<(usize, &[u8])> = header.iter().map(|(at, bytes)| (*at, bytes.as_slice())).collect();
             self.attribute(DATA, false, &header, runs)
         }
@@ -621,6 +654,28 @@ pub(crate) mod tests {
                 "C:\\link b.txt false 5 0",
             ]
         );
+    }
+
+    #[test]
+    fn a_table_carries_the_bytes_on_the_disk_and_the_record() {
+        let table = sample();
+        let policy = Policy { profiles: vec!["users".into()], allowed: vec!["ana".into(), "public".into()] };
+        let mut bytes = Vec::new();
+        crate::protocol::write_table(&mut bytes, &detailed_tree(&table, "C:", &policy)).unwrap();
+        struct Seen(Vec<String>);
+        impl crate::protocol::TableSink for Seen {
+            fn entry(&mut self, _parent: u32, name: &str, _dir: bool, size: u64, allocated: u64, record: u64, _modified: u32) {
+                self.0.push(format!("{name} {size} {allocated} {record}"));
+            }
+        }
+        let mut seen = Seen(Vec::new());
+        crate::protocol::read_table(&mut bytes.as_slice(), &mut seen).unwrap();
+        seen.0.sort();
+        // The big file in whole clusters, the small ones in their record;
+        // both names of the hard link carry record 38.
+        assert!(seen.0.contains(&"Bonk.wav 5000000 5001216 33".to_string()), "{:?}", seen.0);
+        assert!(seen.0.contains(&"link a.txt 5 0 38".to_string()));
+        assert!(seen.0.contains(&"link b.txt 5 0 38".to_string()));
     }
 
     #[test]

@@ -43,6 +43,50 @@ impl ExplorerPane {
             cx.notify();
             return true;
         }
+        // The zoom keys zoom the analysis, not the listing behind it.
+        if let Some(storage) = self.storage.clone()
+            && matches!(action, Action::ZoomIn | Action::ZoomOut | Action::ZoomReset)
+        {
+            storage.update(cx, |storage, cx| storage.zoom_key(action, cx));
+            return true;
+        }
+        // Delete sends the analysis's selected row away instead.
+        if let Some(storage) = self.storage.clone()
+            && action == Action::Trash
+        {
+            storage.update(cx, |storage, cx| storage.delete_selected(cx));
+            return true;
+        }
+        // Over the storage analysis the selection is the hidden listing's:
+        // copying, renaming or deleting it would touch files nobody sees.
+        if self.storage.is_some()
+            && matches!(
+                action,
+                Action::Copy
+                    | Action::CopyPath
+                    | Action::ConvertWithFilee
+                    | Action::Cut
+                    | Action::Paste
+                    | Action::Rename
+                    | Action::Trash
+                    | Action::Undo
+                    | Action::Redo
+                    | Action::DeletePermanently
+                    | Action::NewFolder
+                    | Action::SelectAll
+                    | Action::Properties
+                    | Action::Tag1
+                    | Action::Tag2
+                    | Action::Tag3
+                    | Action::Tag4
+                    | Action::Tag5
+                    | Action::Tag6
+                    | Action::Tag7
+                    | Action::TagsClear
+            )
+        {
+            return true;
+        }
         if self.run_preview_shortcut(action, window, cx) {
             return true;
         }
@@ -83,6 +127,7 @@ impl ExplorerPane {
             }
             Action::SearchIndex => self.toggle_search(window, cx),
             Action::FilterBar => self.toggle_filter_bar(cx),
+            Action::AnalyzeStorage => self.analyze_storage_here(cx),
             Action::ZoomIn => {
                 self.zoom_to(super::zoom::step(self.zoom_target, super::zoom::STEP), cx);
                 self.flash_zoom_menu(cx);

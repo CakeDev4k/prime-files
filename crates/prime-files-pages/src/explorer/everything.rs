@@ -54,7 +54,7 @@ const STALE_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
 /// what changed while the app was closed.
 const STALE_WITH_MFT: Duration = Duration::from_secs(30 * 60);
 /// Hits handed to the listing. Past this a search is too broad to read
-/// through anyway, and each hit costs a metadata read.
+/// through anyway.
 const MAX_RESULTS: usize = 5_000;
 /// The first hits go out in a small batch so the listing fills at once.
 const FIRST_BATCH: usize = 200;
@@ -436,21 +436,21 @@ const MB: u64 = 1024 * KB;
 const GB: u64 = 1024 * MB;
 const DAY: i64 = 86_400;
 
-const IMAGES: &[&str] = &[
+pub(super) const IMAGES: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif", "svg", "ico", "psd", "raw", "cr2",
     "cr3", "nef", "arw", "dng", "exr", "tga",
 ];
-const VIDEOS: &[&str] =
+pub(super) const VIDEOS: &[&str] =
     &["mp4", "mov", "mkv", "avi", "webm", "wmv", "m4v", "flv", "mpg", "mpeg", "ts", "mts", "m2ts", "3gp", "mxf"];
-const SOUNDS: &[&str] = &["mp3", "wav", "flac", "aac", "ogg", "opus", "m4a", "wma", "aif", "aiff", "mid", "midi"];
-const DOCUMENTS: &[&str] =
+pub(super) const SOUNDS: &[&str] = &["mp3", "wav", "flac", "aac", "ogg", "opus", "m4a", "wma", "aif", "aiff", "mid", "midi"];
+pub(super) const DOCUMENTS: &[&str] =
     &["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "txt", "md", "csv", "epub"];
-const ARCHIVES: &[&str] = &["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "iso", "cab", "zxp"];
+pub(super) const ARCHIVES: &[&str] = &["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "iso", "cab", "zxp"];
 const CODE: &[&str] = &[
     "rs", "js", "mjs", "ts", "tsx", "jsx", "py", "c", "h", "cpp", "hpp", "cs", "java", "go", "rb", "php", "html", "css",
     "json", "toml", "yaml", "yml", "xml", "sh", "ps1", "bat", "lua", "sql", "kt", "swift",
 ];
-const PROGRAMS: &[&str] = &["exe", "msi", "bat", "cmd", "lnk", "appx", "msix"];
+pub(super) const PROGRAMS: &[&str] = &["exe", "msi", "bat", "cmd", "lnk", "appx", "msix"];
 // The projects of the programs this app's people edit with.
 const PROJECTS: &[&str] =
     &["prproj", "aep", "aepx", "mogrt", "psd", "ai", "blend", "fbx", "c4d", "drp", "veg", "kdenlive", "fla", "indd"];
@@ -2305,33 +2305,22 @@ impl ExplorerPane {
             let took = took.clone();
             move || {
             let started = Instant::now();
-            let targets = gather(index.as_deref(), walking.as_deref(), fresh.as_deref(), &parsed, &cancel);
+            let targets = gather_hits(index.as_deref(), walking.as_deref(), fresh.as_deref(), &parsed, &cancel);
             let elapsed = started.elapsed().as_millis() as u64;
             took.store(elapsed.max(1), Ordering::Relaxed);
             tracing::debug!(hits = targets.len(), elapsed_ms = elapsed, "everything search");
             let mut batch = Vec::new();
             let mut limit = FIRST_BATCH;
-            for (name, path, dir) in targets {
+            let mut listed = 0;
+            for hit in targets {
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                // Gone since the walk: not shown.
-                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                let Some(entry) = hit_entry(hit, listed < FIRST_BATCH, read_hit) else {
                     continue;
                 };
-                batch.push(FileEntryDto {
-                    name,
-                    path,
-                    kind: if dir { "dir" } else { "file" }.to_string(),
-                    size: if dir { 0 } else { metadata.len() },
-                    modified: metadata
-                        .modified()
-                        .ok()
-                        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
-                        .map_or(0, |since| since.as_secs()),
-                    created: 0,
-                    attributes: 0,
-                });
+                listed += 1;
+                batch.push(entry);
                 if batch.len() >= limit {
                     if sender.send_blocking(std::mem::take(&mut batch)).is_err() {
                         return;
@@ -2435,11 +2424,58 @@ fn short_age(age: Duration) -> String {
 const WALKING: usize = usize::MAX;
 const FRESH: usize = usize::MAX - 1;
 
-// The best hits of the index, of the drive being walked and of what the
-// watcher saw since, merged and ranked, as (name, path, is a folder). The
-// two live tables are read under their locks and let go before any disk is
-// touched. With too few hits, the near-miss pass adds what has the letters
-// in order.
+// A hit with what the index knows of it.
+struct Hit {
+    name: String,
+    path: String,
+    dir: bool,
+    size: u64,
+    modified: u32,
+}
+
+impl Hit {
+    // Size and date, unless the table was saved without them.
+    fn known(&self) -> Option<(u64, u64)> {
+        if self.modified == 0 || (!self.dir && self.size == UNKNOWN_SIZE) {
+            return None;
+        }
+        Some((self.size, u64::from(self.modified)))
+    }
+}
+
+// The size and date of `path` on the disk; `None` when it is gone.
+#[allow(clippy::disallowed_methods)]
+fn read_hit(path: &str) -> Option<(u64, u64)> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_secs());
+    Some((metadata.len(), modified))
+}
+
+// A hit as a row of the listing. Reading every hit from the disk took 205 ms
+// for 5,000 with the cache warm and 935 ms cold, for values the index already
+// holds, so only the rows that open the list (`confirm`, so a file just
+// deleted does not show there) and those the index knows nothing of are read.
+fn hit_entry(hit: Hit, confirm: bool, read: impl FnOnce(&str) -> Option<(u64, u64)>) -> Option<FileEntryDto> {
+    let (size, modified) = match hit.known() {
+        Some(known) if !confirm => known,
+        _ => read(&hit.path)?,
+    };
+    Some(FileEntryDto {
+        name: hit.name,
+        path: hit.path,
+        kind: if hit.dir { "dir" } else { "file" }.to_string(),
+        size: if hit.dir { 0 } else { size },
+        modified,
+        created: 0,
+        attributes: 0,
+    })
+}
+
+// `gather_hits` for who needs only the names.
 fn gather(
     index: Option<&Index>,
     walking: Option<&Mutex<Segment>>,
@@ -2447,6 +2483,23 @@ fn gather(
     query: &Query,
     cancel: &AtomicBool,
 ) -> Vec<(String, String, bool)> {
+    gather_hits(index, walking, fresh, query, cancel)
+        .into_iter()
+        .map(|hit| (hit.name, hit.path, hit.dir))
+        .collect()
+}
+
+// The best hits of the index, of the drive being walked and of what the
+// watcher saw since, merged and ranked. The two live tables are read under
+// their locks and let go before any disk is touched. With too few hits, the
+// near-miss pass adds what has the letters in order.
+fn gather_hits(
+    index: Option<&Index>,
+    walking: Option<&Mutex<Segment>>,
+    fresh: Option<&Mutex<Fresh>>,
+    query: &Query,
+    cancel: &AtomicBool,
+) -> Vec<Hit> {
     let table = walking.map(lock);
     let fresh = fresh.map(lock);
     let mut sources: Vec<(usize, &Segment)> = Vec::new();
@@ -2495,7 +2548,13 @@ fn gather(
         };
         let path = segment.path(position);
         if shown.insert(path.to_lowercase()) {
-            out.push((segment.name(entry).to_string(), path, entry.flags() & DIR != 0));
+            out.push(Hit {
+                name: segment.name(entry).to_string(),
+                path,
+                dir: entry.flags() & DIR != 0,
+                size: entry.size(),
+                modified: entry.modified,
+            });
         }
         out.len() < MAX_RESULTS
     });
@@ -2681,6 +2740,37 @@ mod tests {
             .into_iter()
             .map(|(_, path, _)| path)
             .collect()
+    }
+
+    fn hit(dir: bool, size: u64, modified: u32) -> Hit {
+        Hit { name: "a.wav".into(), path: "C:\\a.wav".into(), dir, size, modified }
+    }
+
+    #[test]
+    fn a_hit_the_index_knows_is_not_read_from_the_disk() {
+        let entry = hit_entry(hit(false, 42, 1_000), false, |_| panic!("read the disk")).unwrap();
+        assert_eq!((entry.size, entry.modified), (42, 1_000));
+    }
+
+    #[test]
+    fn the_rows_that_open_the_list_are_confirmed_and_a_gone_file_leaves() {
+        let entry = hit_entry(hit(false, 42, 1_000), true, |_| Some((7, 2_000))).unwrap();
+        assert_eq!((entry.size, entry.modified), (7, 2_000));
+        assert!(hit_entry(hit(false, 42, 1_000), true, |_| None).is_none());
+    }
+
+    #[test]
+    fn a_hit_without_size_or_date_is_read_from_the_disk() {
+        for unknown in [hit(false, UNKNOWN_SIZE, 1_000), hit(false, 42, 0), hit(true, 0, 0)] {
+            let entry = hit_entry(unknown, false, |_| Some((7, 2_000))).unwrap();
+            assert_eq!(entry.modified, 2_000);
+        }
+    }
+
+    #[test]
+    fn a_folder_has_no_size_in_the_listing() {
+        let entry = hit_entry(hit(true, 4_096, 1_000), false, |_| panic!("read the disk")).unwrap();
+        assert_eq!(entry.size, 0);
     }
 
     #[test]

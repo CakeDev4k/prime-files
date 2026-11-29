@@ -40,6 +40,7 @@ pub enum Action {
     SearchEverything,
     SearchIndex,
     FilterBar,
+    AnalyzeStorage,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -135,6 +136,7 @@ pub const ACTIONS: &[ActionInfo] = &[
     info(Action::SearchEverything, "search_everything", SEARCH, crate::k!("Buscar em todo o computador"), &["ctrl-e"]),
     info(Action::SearchIndex, "search_index", SEARCH, crate::k!("Buscar no índice"), &["ctrl-shift-f"]),
     info(Action::FilterBar, "filter_bar", SEARCH, crate::k!("Barra de filtros"), &["ctrl-shift-l"]),
+    info(Action::AnalyzeStorage, "analyze_storage", VIEW, crate::k!("Analisar o espaço em disco"), &["ctrl-shift-s"]),
     info(Action::NewTab, "new_tab", PANES, crate::k!("Nova aba"), &["ctrl-t"]),
     info(
         Action::GoTo,

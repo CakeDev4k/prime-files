@@ -473,6 +473,15 @@ impl ExplorerPane {
         }
     }
 
+    /// Switches whether the next file starts by itself. The one open is left
+    /// as it is: turning this off is no reason to cut off what is playing.
+    /// Written to the config so the other panes and the Settings page follow.
+    pub(crate) fn toggle_preview_autoplay(&mut self, cx: &mut Context<Self>) {
+        self.preview_autoplay = !self.preview_autoplay;
+        self.write_config("ui", "preview_autoplay", self.preview_autoplay.to_string(), cx);
+        cx.notify();
+    }
+
     /// Puts the preview's video in full screen, or takes it out: the pane
     /// draws only the player and the page only the pane, and the window
     /// goes full screen too unless it already was.

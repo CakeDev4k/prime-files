@@ -38,6 +38,7 @@ mod preview;
 pub(crate) mod preview_listing;
 mod quick_search;
 pub(crate) mod recycle_bin;
+mod storage;
 mod search;
 mod state;
 pub(crate) mod thumbnails;

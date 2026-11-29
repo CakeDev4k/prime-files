@@ -1605,3 +1605,119 @@ Ligaduras e emojis compostos guardam os dois, como antes.
 **Cobertura.** `name_widths_answer_as_the_shaped_line_does`,
 `a_name_keeps_four_bytes_a_glyph` e `a_ligature_keeps_each_glyphs_byte`
 (respostas iguais às da linha do gpui).
+
+### 34. "Analisar espaço": o TreeSize do Prime Files (22/11/2026)
+
+**Origem.** Pedido do dono: ler o espaço do PC inteiro como o TreeSize, rápido.
+
+**Mudança.** `explorer/storage.rs`: cada pasta é aberta pelo nome relativo ao
+handle da pasta-mãe (`NtOpenFile` com root directory), lida com
+`NtQueryDirectoryFile` em 256 KB, tamanho e tamanho em disco vêm na mesma
+resposta. `readers()` = 3× núcleos (8..48). Só pastas ficam na memória; os
+arquivos viram totais, os 500 maiores e o total por extensão.
+
+**Medido** (`measure_storage_scan`, release, C: deste PC, 436 mil pastas,
+2,29 mi arquivos, 710 GB; 12 núcleos, máquina em uso):
+
+| leitura | leitores | tempo |
+|---|---|---|
+| `read_dir` por caminho inteiro (referência) | 36 | 215 s frio, 122–175 s depois |
+| esta, 1ª passada (cache meio frio) | 36 | 54,7 s |
+| esta | 1 | 63,4 s |
+| esta | 4 | 24,3 s |
+| esta | 24 | 13,6 s |
+| esta | 48 | 16,3 s |
+| esta | 36 | 13,8 s (33,8 s numa passada com ruído) |
+
+Cerca de **9× mais rápido** que o `read_dir` paralelo com os mesmos leitores.
+A referência contou 2,84 mi arquivos porque entra nas pastas só na nuvem
+(OneDrive/Drive), que esta não abre de propósito; 301 pastas sem acesso.
+
+**Ficou de fora.** Frio de verdade não medido (limpar o cache do Windows pede
+admin); hard links contam uma vez por nome (WinSxS); ler a MFT pelo serviço
+indexador seria mais rápido ainda, mas ele esconde outros perfis.
+
+**22/11, a MFT pelo serviço indexador, testada e descartada por ora.** Com
+0,5 GB livres de 15 GB (After aberto), o cache de pastas some e a leitura
+esfria: varredura 101–167 s, MFT pelo serviço 28–45 s (debug). Mas o
+protocolo do serviço (v1) só manda o tamanho lógico de cada nome: hard links
+contam várias vezes e esparsos/compactados vêm cheios, e a MFT ainda lista o
+que a varredura não abre (`ProgramData\Microsoft\Windows` 537 mil pastas e
+107 GB pela MFT contra 13 GB pela varredura; `System32\config`,
+`WindowsApps`). Deu 841 GB num disco com 665 GB usados. Para valer, o
+serviço precisa de um pedido novo (registro para tirar hard links, tamanho
+alocado, atributos), o que pede reinstalar o serviço como administrador.
+
+**22/11, a tabela do disco com números certos.** O serviço ganhou o pedido
+`PFIX1 TABLE C:` (formato `PFTB`, um volume, com bytes em disco e número do
+registro; o `SNAPSHOT` da busca não mudou). O app conta cada registro uma
+vez (hard links), varre só a `$Recycle.Bin` e cai na varredura se o serviço
+for antigo ou o disco não for NTFS fixo. Medido no C: (release, cache
+quente, After aberto): **4,6 s** contra 9,1 s da varredura, 897.807 pastas e
+2.217.351 arquivos, **528,2 GB em disco de 542,8 GB usados** (97,3%; o resto
+é metadado do NTFS, pontos de restauração e perfis de outros usuários, não
+somados aqui). Com o cache frio a diferença é maior: a varredura chegou a
+101–167 s nesta máquina.
+
+Ordem, barras, blocos, anéis, filtros e maiores arquivos passaram a usar o
+espaço em disco: `Containers\Layers` nomeia 70 GB e ocupa 6.
+
+### 35. A busca usa o que o índice já sabe (22/11/2026)
+
+**Origem.** Leitura dos caminhos de cada quadro e de cada tecla.
+
+**Mudança.**
+- `everything.rs`: cada resultado era relido do disco (`symlink_metadata`),
+  um por vez, para tamanho e data que o índice já guarda. Agora só os 200
+  primeiros (a abertura da lista, para um arquivo recém-apagado não aparecer)
+  e os sem dado conhecido são lidos (`hit_entry`).
+- `quick_search.rs`: cada linha percorria todos os resultados atrás de trechos
+  de conteúdo, a cada quadro, sem parar no meio. A busca por nome não tem
+  trechos, e agora responde sem percorrer (`has_content_matches`).
+
+**Medido** (sonda isolada, release, mesmos formatos de dados):
+
+| | Antes | Depois |
+|---|---:|---:|
+| Ler 5.000 resultados, cache quente | 205 ms | só os 200 primeiros (~8 ms, proporcional) |
+| Ler 5.000 resultados, 1ª vez | 935 ms | só os 200 primeiros (~37 ms, proporcional) |
+| Varredura por quadro, 20.000 resultados, 40 linhas | 2,5 ms | nenhuma |
+
+Os valores de "depois" são proporção, não medida.
+
+**Cobertura.** `a_hit_the_index_knows_is_not_read_from_the_disk`,
+`the_rows_that_open_the_list_are_confirmed_and_a_gone_file_leaves`,
+`a_hit_without_size_or_date_is_read_from_the_disk`,
+`a_folder_has_no_size_in_the_listing`,
+`only_a_content_search_has_lines_inside_a_hit`.
+
+**Não conferido.** O app não foi aberto com a mudança.
+
+**Custo aceito.** Depois da linha 200, um arquivo apagado que o vigia ainda
+não viu pode aparecer, com o tamanho e a data do índice.
+
+### 36. Capas de pasta com teto e contagens guardadas (22/11/2026)
+
+**Origem.** Itens 3 e 4 da mesma leitura da passada 35.
+
+**Mudança.**
+- `folder_covers.rs`: a capa era lida no executor do gpui, e cada pasta num
+  compartilhamento morto prendia uma thread dele por cerca de 21 s. Agora passa
+  por `ask_disk`, com no máximo 8 leituras por painel, para não ocupar as 30
+  vagas que os cliques também usam. Quem esperou vaga é pedido na próxima
+  resposta. Pergunta recusada pelo `ask_disk` não vira "pasta sem capa".
+- `quick_bar.rs`: as quatro contagens por quadro viraram `ListingCounts`,
+  refeitas só quando `rows_generation` ou o tamanho das listas muda.
+
+**Medido** (sonda isolada, release): as quatro contagens custavam 0,09 ms com
+20.000 itens e 3,7 ms com 200.000. O custo das capas não foi medido: a causa
+vem da leitura do código e dos 21 s medidos na passada 12.
+
+**Cobertura.** `a_screen_of_folders_is_read_a_few_at_a_time`,
+`a_question_not_asked_is_not_an_answer`,
+`the_counts_are_kept_until_the_rows_change`.
+
+**Não conferido.** O app não foi aberto com a mudança, e nenhum compartilhamento
+morto real foi testado.
+
+**Custo aceito.** Numa tela com muitas pastas, as capas chegam de 8 em 8.

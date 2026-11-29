@@ -88,6 +88,7 @@ expression: parsed
                 "windows",
                 "copy_path",
                 "filee",
+                "storage",
                 "tags",
                 "more_options",
                 "customize",

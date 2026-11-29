@@ -30,6 +30,10 @@ pub mod menu;
 pub(crate) mod panels;
 /// The listing, sidebar and player as views of their own.
 pub(crate) mod parts;
+/// The storage analysis, drawn in place of the listing.
+pub(crate) mod storage;
+/// The shapes of the storage analysis's blocks and rings.
+pub(crate) mod storage_map;
 
 /// Renders the explorer page: header, sidebar, listing, and preview panes.
 pub fn render(
@@ -170,6 +174,17 @@ pub fn render(
                 cx.stop_propagation();
                 return;
             }
+            // Esc in the analysis clears its filter's text first, then
+            // closes it.
+            if key_lc == "escape"
+                && let Some(storage) = this.storage.clone()
+            {
+                if !storage.update(cx, |storage, cx| storage.clear_text(window, cx)) {
+                    this.close_storage(cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
             // The configurable shortcuts (Settings › Shortcuts). A bare letter
             // never resolves to one here: typed on the listing it filters.
             // A key that edits text (Backspace) is a shortcut only on the
@@ -181,6 +196,11 @@ pub fn render(
                 && this.run_shortcut(action, window, cx)
             {
                 cx.stop_propagation();
+                return;
+            }
+            // The listing is hidden behind the analysis: the keys that move
+            // or open its selection would act on rows nobody sees.
+            if this.storage.is_some() {
                 return;
             }
             // Esc with nothing typed leaves the whole-computer search.
@@ -370,6 +390,8 @@ pub fn render(
                 }
                 if this.resizing_column.is_some() {
                     this.stop_column_resize();
+                    // The width the drag ended at, once, not at every move.
+                    this.remember_folder_view(cx);
                     cx.notify();
                 }
             }),
@@ -525,9 +547,26 @@ fn render_body(
         None if page.sidebar_visible => Some(sidebar::render(page, window, cx).into_any_element()),
         None => None,
     };
-    let listing = match page.parts.as_ref() {
-        Some(parts) => parts::listing_view(parts),
-        None => listing::render(page, window, cx),
+    // The analysis belongs to the folder it was opened on: going anywhere
+    // else, by any way the pane has, puts the listing back.
+    if page
+        .storage
+        .as_ref()
+        .is_some_and(|storage| !crate::explorer::same_path(&storage.read(cx).opened_at, &page.cwd))
+    {
+        page.storage = None;
+    }
+    let listing = match (page.storage.clone(), page.parts.as_ref()) {
+        (Some(storage), _) => div()
+            .size_full()
+            .min_h(px(0.0))
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .child(storage)
+            .into_any_element(),
+        (None, Some(parts)) => parts::listing_view(parts),
+        (None, None) => listing::render(page, window, cx),
     };
     // While Space's quick look shows the preview over everything, the side
     // panel keeps its room, empty, so the listing behind does not reflow

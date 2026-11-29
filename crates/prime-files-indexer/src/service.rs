@@ -185,6 +185,11 @@ fn answer(pipe: &File) -> io::Result<()> {
     } else if request == protocol::SNAPSHOT {
         let volumes = snapshot();
         protocol::write(&mut out, &volumes)?;
+    } else if let Some(root) = protocol::table_request(&request) {
+        match table(&root) {
+            Ok(volume) => protocol::write_table(&mut out, &volume)?,
+            Err(error) => protocol::write_error(&mut out, &error)?,
+        }
     } else {
         protocol::write_error(&mut out, "unknown request")?;
     }
@@ -211,6 +216,21 @@ pub fn snapshot() -> Vec<protocol::Volume> {
         }
     }
     volumes
+}
+
+/// One volume's table, for the storage analysis: the same names and the
+/// same policy as a snapshot, with bytes on the disk and record numbers.
+/// Only a fixed NTFS volume of this machine is read.
+fn table(root: &str) -> Result<protocol::Volume, String> {
+    if !ntfs_volumes().iter().any(|volume| volume.eq_ignore_ascii_case(root)) {
+        return Err(format!("{root} is not a fixed NTFS volume"));
+    }
+    let started = Instant::now();
+    let table = mft::read_volume(root).map_err(|error| format!("{root}: {error}"))?;
+    let profile = ALLOWED.get().and_then(|sid| profile_path(sid));
+    let volume = mft::detailed_tree(&table, root, &policy_for(root, profile.as_deref()));
+    log(&format!("{root} table: {} names in {} ms", volume.len(), started.elapsed().as_millis()));
+    Ok(volume)
 }
 
 // Which profile folders of `root` are listed: the user's own and Public.

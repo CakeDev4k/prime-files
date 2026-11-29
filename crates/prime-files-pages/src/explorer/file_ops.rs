@@ -524,10 +524,10 @@ fn rename_selection_end(name: &str, is_dir: bool) -> usize {
 // else on the machine. A replacing write would destroy what took it; refusing
 // costs one reported failure.
 fn apply_one(mode: ClipMode, src: &Path, dst: &Path) -> ops::ClaimResult<()> {
-    match mode {
+    ops::transfers::stoppable(|| match mode {
         ClipMode::Copy => ops::copy_path_no_replace(src, dst),
         ClipMode::Cut => ops::move_path_no_replace(src, dst).map(|_| ()),
-    }
+    })
 }
 
 /// What an operation that did happen still has to say for itself.
@@ -594,11 +594,24 @@ pub(crate) struct OpReport {
     failures: Vec<String>,
     /// One per thing an operation finished and could not clear away.
     leftovers: Vec<Leftover>,
+    /// Items the person stopped. Not failures: nothing went wrong with them.
+    cancelled: usize,
 }
 
 impl OpReport {
     pub(crate) fn failed(&mut self, message: String) {
         self.failures.push(message);
+    }
+
+    // Only the bare cancel counts as one. An overwrite that was stopped and
+    // then could not put the original back arrives as another error, and that
+    // one the person has to hear about.
+    fn not_done(&mut self, src: &Path, error: &Error) {
+        if ops::was_cancelled(error) {
+            self.cancelled += 1;
+        } else {
+            self.failed(format!("{}: {error}", src.display()));
+        }
     }
 
     #[cfg(test)]
@@ -627,6 +640,12 @@ impl OpReport {
             return (
                 StatusLevel::Error,
                 tf!("{failed} de {total} falharam", failed = self.failures.len(), total = total),
+            );
+        }
+        if self.cancelled > 0 {
+            return (
+                StatusLevel::Warning,
+                tf!("Cancelado: {done} de {total} concluídos", done = total.saturating_sub(self.cancelled), total = total),
             );
         }
         match self.leftovers.as_slice() {
@@ -1624,12 +1643,20 @@ impl ExplorerPane {
             label,
             cx,
             move || {
+                let _batch = ops::transfers::Batch::begin();
                 let mut report = OpReport::default();
                 let mut failed = Vec::new();
                 // Where each item went, and whether moving it back undoes it
                 // (not for one that replaced an item already there).
                 let mut landed: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
                 for src in clear {
+                    // In `failed` too: a cut puts what did not move back on
+                    // the clipboard, so pasting again finishes the job.
+                    if ops::transfers::batch_cancelled() {
+                        report.cancelled += 1;
+                        failed.push(src);
+                        continue;
+                    }
                     // Owned so the borrow of `src` ends before `src` is moved
                     // into `failed`.
                     let Some(name) = src.file_name().map(OsStr::to_os_string) else {
@@ -1655,12 +1682,17 @@ impl ExplorerPane {
                             landed.push((src, dst, true));
                         }
                         Err(error) => {
-                            report.failed(format!("{}: {error}", src.display()));
+                            report.not_done(&src, &error);
                             failed.push(src);
                         }
                     }
                 }
                 for (src, resolution) in resolved {
+                    if ops::transfers::batch_cancelled() {
+                        report.cancelled += 1;
+                        failed.push(src);
+                        continue;
+                    }
                     let Some(name) = src.file_name().map(OsStr::to_os_string) else {
                         continue;
                     };
@@ -1678,7 +1710,7 @@ impl ExplorerPane {
                             landed.push((src, dst, undoable));
                         }
                         Err(error) => {
-                            report.failed(format!("{}: {error}", src.display()));
+                            report.not_done(&src, &error);
                             failed.push(src);
                         }
                     }

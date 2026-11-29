@@ -20,7 +20,7 @@ pub fn render(
     cx: &mut Context<ExplorerPane>,
 ) -> impl IntoElement + use<> {
     let input = page.quick_input(window, cx);
-    let files = page.entries.iter().filter(|entry| entry.kind != "dir").count();
+    let files = page.counts().files_total;
     let everything = page.everything_on();
     let placeholder = if everything {
         // While the index is read or walked, the field says so itself: the
@@ -73,10 +73,8 @@ pub fn render(
         (None, None) => (String::new(), theme::fg_secondary()),
     };
 
-    let is_file = |entry: &&std::sync::Arc<prime_files_services::fs::listing::FileEntryDto>| entry.kind != "dir";
-    let folders_shown = page.filtered_entries.iter().filter(|entry| entry.kind == "dir").count();
-    let folders_total = page.entries.iter().filter(|entry| entry.kind == "dir").count();
-    let files_shown = page.filtered_entries.iter().filter(is_file).count();
+    // After the filter above, which may have changed the rows.
+    let counts = page.counts();
     // Search results come from other folders: against this folder's totals
     // they would read as "1121 of 272".
     let searching = page.search_results.is_some();
@@ -87,8 +85,8 @@ pub fn render(
             format!("{}/{}", short_count(shown), short_count(total))
         }
     };
-    let folders = ratio(folders_shown, folders_total);
-    let files = ratio(files_shown, files);
+    let folders = ratio(counts.folders_shown, counts.folders_total);
+    let files = ratio(counts.files_shown, files);
     let selected = page.selection.len();
     let selected_label = match page.selection_size_label(cx) {
         Some(size) => format!("{} · {size}", tf!("{n} selecionados", n = selected)),
@@ -210,6 +208,16 @@ pub fn render(
                 .whitespace_nowrap()
                 .child(status),
         )
+        .when(prime_files_services::fs::ops::transfers::can_cancel(), |bar| {
+            bar.child(
+                bar_button("bar-cancel-copy", Icon::new(IconName::Close), t!("Cancelar").to_string(), false).on_click(
+                    cx.listener(|_page, _, _, cx| {
+                        prime_files_services::fs::ops::transfers::cancel_all();
+                        cx.notify();
+                    }),
+                ),
+            )
+        })
         .when(selected > 0, |bar| {
             bar.child(
                 bar_button("bar-selected", Icon::new(IconName::Check), selected_label, false)
@@ -326,6 +334,45 @@ fn divider() -> impl IntoElement {
 }
 
 /// A count shortened the way File Pilot writes it: 7 600 is "7.6K".
+/// Folders and files of the listing, for this bar. Kept until the rows change:
+/// counting read every row four times per frame, 3.7 ms in a folder of
+/// 200,000. Every change to the two lists ends in `update_item_sizes`, which
+/// moves `rows_generation`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ListingCounts {
+    key: Option<(u64, usize, usize)>,
+    folders_shown: usize,
+    folders_total: usize,
+    files_shown: usize,
+    files_total: usize,
+}
+
+type Rows = [std::sync::Arc<prime_files_services::fs::listing::FileEntryDto>];
+
+impl ListingCounts {
+    fn refreshed(&mut self, generation: u64, entries: &Rows, shown: &Rows) -> Self {
+        let key = Some((generation, entries.len(), shown.len()));
+        if self.key != key {
+            let folders = |rows: &Rows| rows.iter().filter(|entry| entry.kind == "dir").count();
+            let (folders_shown, folders_total) = (folders(shown), folders(entries));
+            *self = Self {
+                key,
+                folders_shown,
+                folders_total,
+                files_shown: shown.len() - folders_shown,
+                files_total: entries.len() - folders_total,
+            };
+        }
+        *self
+    }
+}
+
+impl ExplorerPane {
+    fn counts(&mut self) -> ListingCounts {
+        self.listing_counts.refreshed(self.rows_generation, &self.entries, &self.filtered_entries)
+    }
+}
+
 fn short_count(count: usize) -> String {
     match count {
         0..1_000 => count.to_string(),
@@ -685,6 +732,35 @@ impl ExplorerPane {
 
 #[cfg(test)]
 mod tests {
+    use prime_files_services::fs::listing::FileEntryDto;
+    use std::sync::Arc;
+
+    fn row(kind: &str) -> Arc<FileEntryDto> {
+        Arc::new(FileEntryDto {
+            name: "a".into(),
+            path: "C:\\a".into(),
+            kind: kind.into(),
+            size: 0,
+            modified: 0,
+            created: 0,
+            attributes: 0,
+        })
+    }
+
+    #[test]
+    fn the_counts_are_kept_until_the_rows_change() {
+        let mut counts = super::ListingCounts::default();
+        let all = [row("dir"), row("file"), row("file")];
+        let got = counts.refreshed(1, &all, &all[1..]);
+        assert_eq!((got.folders_shown, got.folders_total, got.files_shown, got.files_total), (0, 1, 2, 2));
+        // Same generation and lengths: not counted again.
+        let swapped = [row("dir"), row("dir"), row("file")];
+        assert_eq!(counts.refreshed(1, &swapped, &swapped[1..]).folders_total, 1);
+        // A new generation is.
+        let got = counts.refreshed(2, &swapped, &swapped[1..]);
+        assert_eq!((got.folders_shown, got.folders_total, got.files_shown, got.files_total), (1, 2, 1, 1));
+    }
+
     #[test]
     fn counts_shorten_like_file_pilot() {
         assert_eq!(super::short_count(999), "999");

@@ -93,6 +93,7 @@ fn drive_cards(page: &mut ExplorerPane, cx: &mut Context<ExplorerPane>) -> Optio
         let icon = page.thumbnails.icon(&path, true, 32, cx);
         let opened = path.clone();
         let menu_path = path.clone();
+        let analyzed = path.clone();
         div()
             .id(("drive-card", ix))
             .w(px(250.0))
@@ -147,6 +148,27 @@ fn drive_cards(page: &mut ExplorerPane, cx: &mut Context<ExplorerPane>) -> Optio
                             .text_color(rgb(theme::fg_secondary()))
                             .whitespace_nowrap()
                             .child(space.map(|space| space.describe()).unwrap_or_default()),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("drive-card-analyze", ix))
+                    .flex_shrink_0()
+                    .p(px(5.0))
+                    .rounded(px(6.0))
+                    .hover(|this| this.bg(rgb(theme::border())))
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new(prime_files_core::t!("Analisar espaço")).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        cx.stop_propagation();
+                        pane.analyze_storage(analyzed.clone(), cx);
+                    }))
+                    .child(
+                        gpui_component::Icon::new(gpui_component::Icon::empty())
+                            .path("icons/database.svg")
+                            .size(px(16.0))
+                            .text_color(rgb(theme::fg_secondary())),
                     ),
             )
     });

@@ -168,13 +168,13 @@ async fn apply_config_ui_reflects_ui_section(cx: &mut TestAppContext) {
 async fn grouping_counts_headers_when_scrolling_to_an_entry(cx: &mut TestAppContext) {
     let window = new_explorer(cx);
     window
-        .update(cx, |page, _window, _cx| {
+        .update(cx, |page, _window, cx| {
             page.entries = vec![
                 file("b.png", "file", 1),
                 file("docs", "dir", 0),
                 file("a.png", "file", 1),
             ].into_iter().map(std::sync::Arc::new).collect();
-            page.set_group_by(super::grouping::GroupBy::Kind);
+            page.set_group_by(super::grouping::GroupBy::Kind, cx);
             let names: Vec<&str> = page.filtered_entries.iter().map(|e| e.name.as_str()).collect();
             assert_eq!(names, ["docs", "a.png", "b.png"]);
             assert_eq!(page.groups().len(), 2);
@@ -3019,18 +3019,25 @@ async fn each_folder_opens_with_the_zoom_and_sort_it_was_left_with(cx: &mut Test
             assert!(page.sort_key == SortKey::Name && !page.sort_asc);
             page.set_zoom(0.6, cx);
             page.set_sort(SortKey::Size, true, cx);
+            page.set_group_by(super::grouping::GroupBy::Kind, cx);
+            page.toggle_column(2);
+            page.remember_folder_view(cx);
             page.reload(cx);
             assert!(page.sort_key == SortKey::Size && page.sort_asc, "a refresh keeps it");
 
             page.change_dir(music_path.clone(), window, cx);
             assert!(page.sort_key == SortKey::Name && !page.sort_asc);
             assert_eq!(page.zoom, 0.6, "a folder never changed keeps the tab's zoom");
+            assert!(page.group_by == super::grouping::GroupBy::None, "the grouping is the folder's");
             page.set_zoom(0.0, cx);
 
             page.change_dir(photos_path.clone(), window, cx);
             assert!(page.sort_key == SortKey::Size && page.sort_asc);
             assert_eq!(page.zoom, 0.6);
             assert!(page.view_mode == ViewMode::Grid);
+            // Grouped and with Size hidden, as it was left (22/11/2026).
+            assert!(page.group_by == super::grouping::GroupBy::Kind);
+            assert!(!page.column_visible(2));
 
             page.go_back(window, cx);
             assert_eq!(page.zoom, 0.0);
@@ -3687,4 +3694,43 @@ async fn a_video_in_the_preview_goes_full_screen_and_back(cx: &mut TestAppContex
         pane.toggle_media_fullscreen(window, cx);
     });
     assert_eq!(state(&mut cx), (false, true), "the window's own full screen was undone");
+}
+
+// The analysis covers the listing, and the selection is still the
+// listing's: Delete there would send away a folder nobody sees.
+#[gpui::test]
+async fn the_storage_analysis_reads_the_selected_folder_and_keeps_the_hidden_listing_safe(cx: &mut TestAppContext) {
+    use prime_files_core::shortcuts::Action;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("pasta");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("dado.bin"), "dado").unwrap();
+    std::fs::write(dir.path().join("solto.txt"), "solto").unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let window = new_explorer(cx);
+    window.update(cx, |pane, window, cx| pane.change_dir(root.clone(), window, cx)).unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |pane, window, cx| {
+            let index = pane.filtered_entries.iter().position(|entry| entry.name == "pasta").unwrap();
+            pane.select_single(index);
+            let target = pane.storage_target().unwrap();
+            assert!(super::same_path(&target, &folder.to_string_lossy()), "the selected folder, not {target}");
+            pane.analyze_storage_here(cx);
+            assert!(pane.storage.is_some());
+            assert!(pane.run_shortcut(Action::Trash, window, cx), "taken, so it reaches nothing else");
+            assert!(pane.run_shortcut(Action::DeletePermanently, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(folder.join("dado.bin").exists(), "the hidden selection was left alone");
+    window
+        .update(cx, |pane, _, cx| {
+            let file = pane.filtered_entries.iter().position(|entry| entry.name == "solto.txt").unwrap();
+            pane.select_single(file);
+            assert!(super::same_path(&pane.storage_target().unwrap(), &root), "a file selected: the folder on screen");
+            pane.close_storage(cx);
+            assert!(pane.storage.is_none());
+        })
+        .unwrap();
 }

@@ -236,6 +236,11 @@ pub struct ExplorerPane {
     pub(crate) preview_saveable: bool,
     /// Whether the file's lines end in CRLF, which saving keeps.
     pub(crate) preview_crlf: bool,
+    /// What the previewed file was when read, so saving notices a change
+    /// made by another program.
+    pub(crate) preview_stamp: Option<prime_files_services::fs::ops::FileStamp>,
+    /// A save is on its way; a second Ctrl+S would see the first as a change.
+    pub(crate) preview_saving: bool,
     /// Watches the editor's changes, to know when there is something to save.
     pub(crate) preview_editor_changes: Option<gpui::Subscription>,
     /// A folder's contents or a zip's entries, shown as a list in the preview.
@@ -375,6 +380,7 @@ pub struct ExplorerPane {
     /// screen goes through. The row layouts below are kept while it, and the
     /// sizes they were built for, stay the same.
     pub(crate) rows_generation: u64,
+    pub(crate) listing_counts: super::view::quick_bar::ListingCounts,
     /// The grid's rows and their heights, as last built.
     pub(crate) grid_layout: Option<super::view::listing::grid::GridLayout>,
     /// The list's rows and their sizes, as last built.
@@ -430,6 +436,9 @@ pub struct ExplorerPane {
     /// Space's quick look is open: the preview drawn large over the pane
     /// (`view::preview::render_quick_look`), whatever the side panel shows.
     pub(crate) quick_look: bool,
+    /// "Analisar espaço" on screen in place of the listing
+    /// (`view::storage`).
+    pub(crate) storage: Option<gpui::Entity<super::view::storage::StorageView>>,
     /// The bottom bar's zoom menu is open.
     pub(crate) zoom_menu_open: bool,
     /// Closes the zoom menu shown by a wheel or key zoom (`flash_zoom_menu`);
@@ -678,6 +687,8 @@ impl ExplorerPane {
             preview_dirty: false,
             preview_saveable: false,
             preview_crlf: false,
+            preview_stamp: None,
+            preview_saving: false,
             preview_editor_changes: None,
             preview_listing: None,
             preview_pdf: None,
@@ -726,6 +737,7 @@ impl ExplorerPane {
             zoom_tick: None,
             name_layouts: std::collections::HashMap::new(),
             rows_generation: 0,
+            listing_counts: Default::default(),
             grid_layout: None,
             list_layout: None,
             last_grid_zoom: super::zoom::DEFAULT_GRID,
@@ -752,6 +764,7 @@ impl ExplorerPane {
             context_menu: None,
             preview_visible: super::view::panels::preview_shown(),
             quick_look: false,
+            storage: None,
             zoom_menu_open: false,
             zoom_menu_flash: None,
             zoom_menu_hovered: false,
@@ -1351,9 +1364,10 @@ impl ExplorerPane {
     }
 
     /// Groups the listing by `by`, keeping the sort inside each group.
-    pub(crate) fn set_group_by(&mut self, by: super::grouping::GroupBy) {
+    pub(crate) fn set_group_by(&mut self, by: super::grouping::GroupBy, cx: &mut Context<Self>) {
         self.group_by = by;
         self.apply_filter();
+        self.remember_folder_view(cx);
     }
 
     /// The list row (counting the column header as row 0) and the grid row
@@ -1472,6 +1486,18 @@ impl ExplorerPane {
             Some(view) => {
                 self.sort_key = view.sort.into();
                 self.sort_asc = view.ascending;
+                if let Some(columns) = view.columns {
+                    let [name, kind, size, modified] = columns.widths;
+                    self.col_name_width = name;
+                    self.col_type_width = kind;
+                    self.col_size_width = size;
+                    self.col_modified_width = modified;
+                    self.hidden_column_widths = columns.hidden;
+                    self.update_item_sizes();
+                }
+                // The grouping belongs to the folder, as in Explorer: grouped
+                // by date here does not group every folder visited after it.
+                self.group_by = view.group.map(Into::into).unwrap_or_default();
                 let zoom = view.zoom.clamp(0.0, 1.0);
                 // At once, not gliding: the folder opens the way it was left.
                 self.zoom_target = zoom;
@@ -1481,12 +1507,13 @@ impl ExplorerPane {
             None => {
                 self.sort_key = self.default_sort_key;
                 self.sort_asc = self.default_sort_asc;
+                self.group_by = Default::default();
             }
         }
     }
 
     /// Remembers how `cwd` looks now, after the user changed it.
-    fn remember_folder_view(&self, cx: &mut Context<Self>) {
+    pub(crate) fn remember_folder_view(&self, cx: &mut Context<Self>) {
         // Before a folder was entered there is nothing to attach it to.
         if self.view_folder.is_none() {
             return;
@@ -1497,6 +1524,16 @@ impl ExplorerPane {
                 zoom: self.zoom_target,
                 sort: self.sort_key.into(),
                 ascending: self.sort_asc,
+                columns: Some(super::folder_views::SavedColumns {
+                    widths: [
+                        self.col_name_width,
+                        self.col_type_width,
+                        self.col_size_width,
+                        self.col_modified_width,
+                    ],
+                    hidden: self.hidden_column_widths,
+                }),
+                group: Some(self.group_by.into()),
             },
             cx,
         );

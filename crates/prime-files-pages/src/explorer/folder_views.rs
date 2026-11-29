@@ -1,4 +1,4 @@
-//! Each folder's own zoom and sort, remembered the way Explorer remembers a
+//! Each folder's own zoom, sort, columns and grouping, remembered the way Explorer remembers a
 //! folder's view: change them in a folder and that folder opens that way
 //! again, in any tab and after a restart. A folder never changed opens with
 //! the configured sort (`ui.default_sort`) and the zoom the tab already had.
@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use prime_files_core::telemetry::LogErr;
 
+use super::grouping::GroupBy;
 use super::types::SortKey;
 
 const FOLDER_VIEWS_KEY: KvKey = kv_key!("explorer.folder_views");
@@ -34,6 +35,54 @@ pub(crate) struct FolderView {
     pub zoom: f32,
     pub sort: SavedSort,
     pub ascending: bool,
+    /// The details columns and the grouping, kept since 22/11/2026: until
+    /// then a column widened, hidden or grouped by was lost at the next
+    /// visit and at every restart, while the zoom and sort beside them
+    /// stayed. Optional so a map saved before reads as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<SavedColumns>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<SavedGroup>,
+}
+
+/// Width of Name, Type, Size and Modified, a hidden one at 0, and the width
+/// each hidden one comes back at (0 for one shown), as the pane holds them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SavedColumns {
+    pub widths: [f32; 4],
+    pub hidden: [f32; 4],
+}
+
+/// [`GroupBy`] as stored, for the same reason as [`SavedSort`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SavedGroup {
+    None,
+    Kind,
+    Modified,
+    Size,
+}
+
+impl From<GroupBy> for SavedGroup {
+    fn from(by: GroupBy) -> Self {
+        match by {
+            GroupBy::None => Self::None,
+            GroupBy::Kind => Self::Kind,
+            GroupBy::Modified => Self::Modified,
+            GroupBy::Size => Self::Size,
+        }
+    }
+}
+
+impl From<SavedGroup> for GroupBy {
+    fn from(group: SavedGroup) -> Self {
+        match group {
+            SavedGroup::None => Self::None,
+            SavedGroup::Kind => Self::Kind,
+            SavedGroup::Modified => Self::Modified,
+            SavedGroup::Size => Self::Size,
+        }
+    }
 }
 
 /// [`SortKey`] as stored, so renaming the enum's variants cannot silently
@@ -80,6 +129,9 @@ pub(crate) struct FolderViews {
     clock: u64,
     store: Option<Arc<dyn KvStore>>,
     save: Option<Task<()>>,
+    /// A change not yet written: the save waits [`SAVE_DEBOUNCE`], and a
+    /// window closed inside it ended the app with the change lost.
+    unsaved: bool,
 }
 
 impl Global for FolderViews {}
@@ -111,6 +163,31 @@ impl FolderViews {
             views.insert(folder, view);
         }
         cx.set_global(views);
+        // What the debounce still held is written as the app ends.
+        cx.on_app_quit(|cx| {
+            Self::save_now(cx);
+            async {}
+        })
+        .detach();
+    }
+
+    /// Writes a change still waiting for its debounce, at once.
+    fn save_now(cx: &mut App) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        let views = cx.global_mut::<Self>();
+        if !views.unsaved {
+            return;
+        }
+        views.unsaved = false;
+        views.save = None;
+        let Some(store) = views.store.clone() else {
+            return;
+        };
+        if let Some(bytes) = serde_json::to_vec(&views.stored()).log_err() {
+            store.put(&FOLDER_VIEWS_KEY, &bytes).log_err();
+        }
     }
 
     /// How `folder` was left, if it was ever changed.
@@ -135,11 +212,13 @@ impl FolderViews {
         cx.update_global(|views: &mut Self, cx| {
             views.insert(folder_key(folder), view);
             if views.store.is_some() {
+                views.unsaved = true;
                 views.save = Some(cx.spawn(async move |cx| {
                     cx.background_executor().timer(SAVE_DEBOUNCE).await;
                     let prepared = cx
                         .update(|cx| {
-                            let views = cx.global::<Self>();
+                            let views = cx.global_mut::<Self>();
+                            views.unsaved = false;
                             let bytes = serde_json::to_vec(&views.stored()).log_err()?;
                             Some((views.store.clone()?, bytes))
                         })
@@ -204,7 +283,17 @@ mod tests {
             zoom,
             sort: SavedSort::Modified,
             ascending: false,
+            columns: None,
+            group: None,
         }
+    }
+
+    // A view saved before columns and grouping were kept still reads.
+    #[test]
+    fn a_view_saved_before_columns_were_kept_still_reads() {
+        let old = r#"{"views":[["c:\\fotos",{"zoom":0.5,"sort":"modified","ascending":false}]]}"#;
+        let stored: Stored = serde_json::from_str(old).unwrap();
+        assert_eq!(stored.views[0].1, view(0.5));
     }
 
     #[test]
@@ -237,6 +326,33 @@ mod tests {
             assert!(views.views.contains_key(&folder_key(r"C:\Fotos")));
             assert!(!views.views.contains_key(&folder_key(r"C:\pasta 0")));
         });
+    }
+
+    // What a folder was left with reaches the store, and a later run (a fresh
+    // map over the same store) opens the folder that way.
+    #[gpui::test]
+    fn a_folder_view_survives_a_restart(cx: &mut gpui::TestAppContext) {
+        let store: Arc<dyn KvStore> = Arc::new(
+            prime_files_store::RedbKvStore::open_in_memory(&Default::default()).unwrap(),
+        );
+        cx.update(|cx| {
+            FolderViews::install(Some(store.clone()), cx);
+            FolderViews::remember(r"C:\Fotos", view(0.5), cx);
+        });
+        cx.executor().advance_clock(SAVE_DEBOUNCE * 2);
+        cx.run_until_parked();
+        let saved = store.get(&FOLDER_VIEWS_KEY).unwrap().expect("nothing was written");
+        let stored: Stored = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(stored.views, vec![(folder_key(r"C:\Fotos"), view(0.5))]);
+
+        // Changed and the app closed inside the debounce: written on the way out.
+        cx.update(|cx| {
+            FolderViews::remember(r"C:\Musica", view(0.9), cx);
+            FolderViews::save_now(cx);
+        });
+        let saved = store.get(&FOLDER_VIEWS_KEY).unwrap().unwrap();
+        let stored: Stored = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(stored.views.len(), 2, "the change made just before closing was lost");
     }
 
     #[test]

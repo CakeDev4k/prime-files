@@ -16,6 +16,7 @@ static BIND_SEARCH_ONCE: Once = Once::new();
 /// A read-only code editor view used to render textual file previews.
 pub struct PreviewEditor {
     editor_state: Entity<InputState>,
+    zoom: f32,
 }
 
 impl PreviewEditor {
@@ -40,7 +41,15 @@ impl PreviewEditor {
                 // that would otherwise run off its right edge.
                 .soft_wrap(true)
         });
-        Self { editor_state }
+        Self { editor_state, zoom: 1.0 }
+    }
+
+    /// Sets the text's magnification (1 is the input's own 14px).
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            cx.notify();
+        }
     }
 
     /// The text in the editor now.
@@ -125,7 +134,11 @@ impl Render for PreviewEditor {
                     .size_full()
                     .h_full()
                     .focus_bordered(false) // Remove black focus border
-                    .appearance(false), // Remove default border/background for cleaner look
+                    .appearance(false) // Remove default border/background for cleaner look
+                    // The input's line height is in rems, not relative to the
+                    // text: grown alone, the zoomed lines overlapped.
+                    .text_size(px(14.0 * self.zoom))
+                    .line_height(px(20.0 * self.zoom)),
             )
             .on_action(cx.listener(Self::on_safe_search))
     }

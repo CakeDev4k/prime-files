@@ -66,15 +66,7 @@ pub fn render(
         !page.search_query.is_empty() && item.name.to_lowercase().contains(&query_lower);
 
     // Check if there are content matches (for expand arrow)
-    let has_content_matches = page
-        .search_results
-        .as_ref()
-        .map(|results| {
-            results
-                .iter()
-                .any(|r| r.path == item.path && !r.matches.is_empty())
-        })
-        .unwrap_or(false);
+    let has_content_matches = page.has_content_matches(&item.path);
 
     let is_expanded = page.expanded_search_files.contains(&item.path);
 

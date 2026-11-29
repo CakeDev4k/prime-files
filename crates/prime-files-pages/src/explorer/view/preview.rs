@@ -517,7 +517,9 @@ pub fn render(
         .map(|p| path_name(p))
         .unwrap_or_else(|| t!("Visualizador").to_string());
 
+    let text_zoom = page.preview_zoom;
     let content = if let Some(editor) = &page.preview_editor {
+        editor.update(cx, |editor, cx| editor.set_zoom(text_zoom, cx));
         // Held the same way as the Markdown below: under the wheel's flex
         // column the editor's full height came out as none, and text files
         // previewed blank in the side panel (the quick look's card, sized
@@ -555,6 +557,10 @@ pub fn render(
             .overflow_hidden()
             .child(
                 TextView::markdown(id, markdown, window, cx)
+                    // Headings, code blocks and the gaps between paragraphs
+                    // have sizes of their own, which the body's size does
+                    // not reach: zoomed, only the plain lines grew.
+                    .style(markdown_style(text_zoom))
                     .selectable(true)
                     .scrollable(true)
                     .absolute()
@@ -563,7 +569,8 @@ pub fn render(
                     .size_full()
                     .px(px(16.0))
                     .py(px(12.0))
-                    .text_sm()
+                    .text_size(px(14.0 * text_zoom))
+                    .line_height(px(20.0 * text_zoom))
                     .text_color(rgb(theme::fg())),
             )
             .into_any_element()
@@ -742,9 +749,24 @@ pub fn render(
         .child(with_preview_wheel(content, cx))
 }
 
+// The Markdown view's own sizes, at the preview's zoom: headings, code
+// blocks and the gaps between paragraphs are sized apart from the body, and
+// zoomed only through here (only the plain lines grew).
+fn markdown_style(zoom: f32) -> gpui_component::text::TextViewStyle {
+    let mut code_block = StyleRefinement::default();
+    code_block.text.get_or_insert_with(Default::default).font_size = Some(px(13.0 * zoom).into());
+    gpui_component::text::TextViewStyle {
+        heading_base_font_size: px(14.0 * zoom),
+        ..Default::default()
+    }
+    .paragraph_gap(rems(zoom))
+    .code_block(code_block)
+}
+
 /// Whether what the preview shows can be magnified.
 fn zoomable(page: &ExplorerPane) -> bool {
-    page.preview_image_path.is_some()
+    page.preview_is_text()
+        || page.preview_image_path.is_some()
         || page.preview_picture.is_some()
         || page.preview_pdf.is_some()
         || page.preview_model.is_some()
@@ -909,8 +931,16 @@ impl ExplorerPane {
             // A waveform only grows (it already spans the view at 1): below
             // it the number went down to 25% with nothing on screen changing,
             // and the way back took as many notches doing nothing.
-            let least = if self.preview_is_waveform() { 1.0 } else { 0.25 };
-            let zoom = zoom.clamp(least, 12.0);
+            let (least, most) = if self.preview_is_waveform() {
+                (1.0, 12.0)
+            } else if self.preview_is_text() {
+                // Text is laid out again at each size: under half it is
+                // unreadable, and past four a line holds a word or two.
+                (0.5, 4.0)
+            } else {
+                (0.25, 12.0)
+            };
+            let zoom = zoom.clamp(least, most);
             self.preview_zoom = zoom;
             let bounds = self.preview_scroll.bounds();
             // Where the anchor sits in the view; outside it (the buttons
@@ -942,6 +972,12 @@ impl ExplorerPane {
             self.draw_model(cx);
         }
         cx.notify();
+    }
+
+    /// Whether the preview shows text: a text file in the editor, or a
+    /// Markdown (or a document read as one).
+    fn preview_is_text(&self) -> bool {
+        self.preview_editor.is_some() || self.preview_markdown.is_some()
     }
 
     /// Whether the preview shows an audio file's waveform.
@@ -1019,7 +1055,6 @@ fn zoom_frame(
     cx: &mut Context<ExplorerPane>,
 ) -> AnyElement {
     let zoom = page.preview_zoom;
-    let grown = zoom.max(1.0);
     let frame = div()
         .id(id)
         // Laid over a holder rather than in the flow: the frame must be the
@@ -1080,15 +1115,7 @@ fn zoom_frame(
                     }
                 }))
         })
-        .child(
-            div()
-                .w(relative(grown))
-                .h(relative(grown))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().w(relative(zoom.min(1.0))).h(relative(zoom.min(1.0))).child(child)),
-        );
+        .child(zoomed_content(zoom, child));
     div()
         .relative()
         .flex_1()
@@ -1096,6 +1123,30 @@ fn zoom_frame(
         .min_h(px(0.0))
         .child(frame)
         .into_any_element()
+}
+
+// What the zoom frame scrolls: `child` at `zoom` of the view, centred, and
+// the room it grows into past 1.
+fn zoomed_content(zoom: f32, child: AnyElement) -> Div {
+    let grown = zoom.max(1.0);
+    div()
+        .w(relative(grown))
+        .h(relative(grown))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                // Flex, not the default block: a block lays its children out
+                // with no height to take a percentage of, so the picture's
+                // `size_full` lost its height and the picture took it from
+                // its own shape — a square one as tall as the view was wide,
+                // cropped at the bottom, and no zoom brought it back in.
+                .flex()
+                .w(relative(zoom.min(1.0)))
+                .h(relative(zoom.min(1.0)))
+                .child(child),
+        )
 }
 
 // The model, turned by dragging, zoomed by the wheel; a double click puts
@@ -1333,6 +1384,10 @@ pub(crate) fn render_media(page: &ExplorerPane, cx: &mut Context<ExplorerPane>) 
                     div()
                         .relative()
                         .size_full()
+                        // Flex for the frame's height, as in `zoomed_content`:
+                        // in a block the video took its height from its shape
+                        // and a tall one ran off the bottom of the view.
+                        .flex()
                         .child(
                             img(ImageSource::Render(frame.clone()))
                                 .size_full()
@@ -1496,6 +1551,7 @@ pub(crate) fn render_media(page: &ExplorerPane, cx: &mut Context<ExplorerPane>) 
                         .size_full(),
                 ),
         )
+        .child(render_autoplay(page, cx))
         .child(render_speed(media, cx))
         .when(media.audio_streams.len() > 1, |bar| bar.child(render_audio_streams(media, glyph, cx)))
         .child(render_volume(page, glyph, cx))
@@ -1630,6 +1686,62 @@ fn media_menu_row(id: SharedString, label: String, on: bool) -> Stateful<Div> {
                 .when(on, |check| check.child("\u{e73e}")),
         )
         .child(div().min_w(px(0.0)).truncate().child(label))
+}
+
+// The autoplay switch. A switch and not a second play glyph, because beside
+// the real play button a lit icon would read as "playing now"; the play mark
+// on the knob is what says which setting it is.
+fn render_autoplay(page: &ExplorerPane, cx: &mut Context<ExplorerPane>) -> AnyElement {
+    const WIDTH: f32 = 30.0;
+    const HEIGHT: f32 = 18.0;
+    const KNOB: f32 = 14.0;
+    let on = page.preview_autoplay;
+    let inset = (HEIGHT - KNOB) / 2.0;
+    let (track, edge, knob, mark) = if on {
+        (theme::accent(), theme::accent(), theme::accent_fg(), theme::accent())
+    } else {
+        (theme::bg(), theme::border_hover(), theme::fg_secondary(), theme::bg())
+    };
+    div()
+        .id("preview-media-autoplay")
+        .h(px(28.0))
+        .px(px(3.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(theme::bg_hover())))
+        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(t!("Tocar ao abrir no visualizador")).build(window, cx))
+        .on_click(cx.listener(|this, _event, _window, cx| this.toggle_preview_autoplay(cx)))
+        .child(
+            div()
+                .relative()
+                .w(px(WIDTH))
+                .h(px(HEIGHT))
+                .rounded_full()
+                .border_1()
+                .bg(rgb(track))
+                .border_color(rgb(edge))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(inset - 1.0))
+                        .left(px(if on { WIDTH - KNOB - inset - 1.0 } else { inset - 1.0 }))
+                        .size(px(KNOB))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(knob))
+                        .font_family(theme::icon_font())
+                        .text_size(px(8.0))
+                        .text_color(rgb(mark))
+                        .child("\u{e768}"),
+                ),
+        )
+        .into_any_element()
 }
 
 // The speed button, showing the speed, and its menu of speeds.
@@ -2569,6 +2681,82 @@ mod zoom_anchor_tests {
         let line_after = (150.0 - f32::from(after.y)) / 1.2;
         assert!((line_before - line_after).abs() < 0.5, "{line_before} against {line_after}");
         assert!(f32::from(after.y) < -1500.0, "still far down: {after:?}");
+    }
+}
+
+#[cfg(test)]
+mod zoom_fit_tests {
+    // Named, not `gpui::*`: the glob brings gpui's own `test` attribute in,
+    // and `#[gpui::test]` below then expands into itself.
+    use gpui::prelude::*;
+    use gpui::{
+        div, img, px, Bounds, Context, ImageSource, ObjectFit, Pixels, Render, RenderImage, TestAppContext,
+        VisualTestContext, Window,
+    };
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    struct Probe {
+        zoom: f32,
+        picture: Arc<RenderImage>,
+        seen: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let seen = self.seen.clone();
+            // The picture as `fitted_picture` gives it, held in a box that
+            // reports where it was laid out.
+            let picture = div()
+                .size_full()
+                .flex()
+                .on_children_prepainted(move |bounds, _, _| *seen.borrow_mut() = bounds)
+                .child(img(ImageSource::Render(self.picture.clone())).size_full().object_fit(ObjectFit::Contain))
+                .into_any_element();
+            // The frame as `zoom_frame` lays it: over a holder, scrolling.
+            div().size(px(800.0)).h(px(600.0)).flex().flex_col().child(
+                div().relative().flex_1().w_full().min_h(px(0.0)).child(
+                    div()
+                        .id("frame")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .overflow_scroll()
+                        .child(super::zoomed_content(self.zoom, picture)),
+                ),
+            )
+        }
+    }
+
+    fn laid_out(cx: &mut TestAppContext, zoom: f32) -> Bounds<Pixels> {
+        let buffer = image::RgbaImage::new(1000, 1000);
+        let picture = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let probe_seen = seen.clone();
+        let window = cx.add_window(move |_, _| Probe { zoom, picture, seen: probe_seen });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear());
+        let bounds = seen.borrow().first().copied().expect("the picture was not laid out");
+        bounds
+    }
+
+    // A square picture in an 800 x 600 view: at 100% the picture's box is the
+    // view, at 50% half of it — never taller than the view because the
+    // picture is square. The Space preview showed pictures cropped at the
+    // bottom, their box as tall as it was wide.
+    #[gpui::test]
+    fn the_picture_fits_the_view(cx: &mut TestAppContext) {
+        for (zoom, width, height) in [(1.0, 800.0, 600.0), (0.5, 400.0, 300.0), (2.0, 1600.0, 1200.0)] {
+            let bounds = laid_out(cx, zoom);
+            assert_eq!(
+                (f32::from(bounds.size.width), f32::from(bounds.size.height)),
+                (width, height),
+                "at {zoom}"
+            );
+        }
     }
 }
 

@@ -351,6 +351,7 @@
             "windows",
             "copy_path",
             "filee",
+            "storage",
             "tags",
             "more_options",
             "customize"
@@ -973,6 +974,7 @@
           "windows",
           "copy_path",
           "filee",
+          "storage",
           "tags",
           "more_options",
           "customize"

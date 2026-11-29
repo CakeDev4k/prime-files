@@ -4154,14 +4154,14 @@ pub(super) static EXTRA: &[(&str, [&str; 6])] = &[
         ],
     ),
     (
-        "Tocar ao abrir no visualizador",
+        "Reprodução automática",
         [
-            "Lire à l'ouverture dans l'aperçu",
-            "Beim Öffnen in der Vorschau abspielen",
-            "Riproduci all'apertura nell'anteprima",
-            "Воспроизводить при открытии в предпросмотре",
-            "プレビューで開いたら再生",
-            "在预览中打开时播放",
+            "Lecture automatique",
+            "Automatische Wiedergabe",
+            "Riproduzione automatica",
+            "Автовоспроизведение",
+            "自動再生",
+            "自动播放",
         ],
     ),
     (
@@ -4473,14 +4473,14 @@ pub(super) static EXTRA: &[(&str, [&str; 6])] = &[
         ],
     ),
     (
-        "Vídeos e sons começam a tocar assim que o visualizador os abre.",
+        "Ao passar pelos arquivos com as setas, vídeos e sons tocam sozinhos, e ao terminar o próximo da pasta começa. Clicar num arquivo abre pausado.",
         [
-            "Les vidéos et les sons commencent dès que l'aperçu les ouvre.",
-            "Videos und Töne starten, sobald die Vorschau sie öffnet.",
-            "Video e suoni partono appena l'anteprima li apre.",
-            "Видео и звуки начинают играть, как только предпросмотр их открывает.",
-            "プレビューで開くとすぐにビデオやサウンドを再生します。",
-            "预览一打开视频和声音就开始播放。",
+            "En parcourant les fichiers avec les flèches, vidéos et sons se lancent seuls, et à la fin le suivant du dossier démarre. Un clic sur un fichier l'ouvre en pause.",
+            "Beim Durchgehen der Dateien mit den Pfeiltasten starten Videos und Töne von selbst, und am Ende beginnt die nächste Datei im Ordner. Ein Klick öffnet eine Datei pausiert.",
+            "Scorrendo i file con le frecce, video e suoni partono da soli, e alla fine parte il successivo della cartella. Un clic su un file lo apre in pausa.",
+            "При переходе по файлам стрелками видео и звуки играют сами, а по окончании начинается следующий файл папки. Щелчок по файлу открывает его на паузе.",
+            "矢印キーでファイルを移動するとビデオやサウンドが自動で再生され、終わるとフォルダーの次のファイルが始まります。クリックしたファイルは一時停止で開きます。",
+            "用方向键浏览文件时，视频和声音会自动播放，结束后开始播放文件夹中的下一个。单击文件则以暂停状态打开。",
         ],
     ),
     (

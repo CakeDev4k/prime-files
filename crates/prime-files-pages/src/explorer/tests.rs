@@ -4532,3 +4532,55 @@ async fn the_created_column_starts_hidden_and_shows_from_the_header_menu(cx: &mu
         serde_json::from_str(r#"{"widths":[300,120,90,120],"hidden":[0,0,0,0]}"#).unwrap();
     assert_eq!(old.created, None, "a view saved before the column still reads");
 }
+
+// Autoplay: a click opens a video paused, the arrow keys play it.
+#[gpui::test]
+async fn with_autoplay_a_click_opens_paused_and_the_arrows_play(cx: &mut TestAppContext) {
+    let window = new_explorer(cx);
+    window
+        .update(cx, |pane, window, cx| {
+            pane.preview_autoplay = true;
+            pane.open_preview_playing("/tmp/a.mp4".into(), true, window, cx);
+            assert!(pane.preview_load_plays, "reached by the keys: plays");
+            pane.open_preview("/tmp/b.mp4".into(), window, cx);
+            assert!(!pane.preview_load_plays, "clicked: opens paused");
+        })
+        .unwrap();
+}
+
+// Autoplay: a file that ends hands over to the next video or sound of the
+// folder, skipping what does not play, and the run stops at the last one.
+#[gpui::test]
+async fn with_autoplay_the_next_media_of_the_folder_follows_the_one_that_ended(cx: &mut TestAppContext) {
+    let window = new_explorer(cx);
+    window
+        .update(cx, |pane, _window, cx| {
+            pane.filtered_entries = vec![
+                file("a.mp4", "file", 1),
+                file("notas.txt", "file", 1),
+                file("pasta", "dir", 0),
+                file("c.mp3", "file", 1),
+            ]
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+            pane.preview_path = Some("/tmp/a.mp4".into());
+            assert_eq!(pane.next_media_index(), Some(3));
+
+            pane.preview_autoplay = false;
+            pane.media_ended(cx);
+            assert!(!pane.preview_advance_pending, "autoplay off: nothing follows");
+
+            pane.preview_autoplay = true;
+            pane.media_ended(cx);
+            assert!(pane.preview_advance_pending);
+            assert_eq!(pane.active_path.as_deref(), Some("/tmp/c.mp3"), "the next one is selected");
+
+            pane.preview_advance_pending = false;
+            pane.preview_path = Some("/tmp/c.mp3".into());
+            assert_eq!(pane.next_media_index(), None);
+            pane.media_ended(cx);
+            assert!(!pane.preview_advance_pending, "the last one ends the run");
+        })
+        .unwrap();
+}

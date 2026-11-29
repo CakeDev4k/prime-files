@@ -641,7 +641,7 @@ pub(crate) trait PaletteBox: PaletteHost {
         if !plays_in_box(&path, dir) {
             return;
         }
-        let media = MediaPreview::start(path.clone(), true, preview_player::<Self>, cx);
+        let media = MediaPreview::start(path.clone(), true, preview_player::<Self>, None, cx);
         let file = Path::new(&path);
         let preview = HitPreview {
             name: file.file_name().map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),

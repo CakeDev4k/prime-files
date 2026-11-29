@@ -2139,8 +2139,8 @@ impl SettingsPage {
                 t!("Visualizador e ícones"),
                 vec![
                     Row::hint(
-                        t!("Tocar ao abrir no visualizador"),
-                        t!("Vídeos e sons começam a tocar assim que o visualizador os abre."),
+                        t!("Reprodução automática"),
+                        t!("Ao passar pelos arquivos com as setas, vídeos e sons tocam sozinhos, e ao terminar o próximo da pasta começa. Clicar num arquivo abre pausado."),
                         self.switch("preview-autoplay", ui.preview_autoplay, ("ui", "preview_autoplay"), cx),
                     )
                     .reset(("ui", "preview_autoplay"), !ui.preview_autoplay, "false"),

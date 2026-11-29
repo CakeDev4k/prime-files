@@ -430,6 +430,12 @@ pub struct ExplorerPane {
     pub(crate) audio_waveforms: bool,
     /// Whether media opened in the preview starts playing (`ui.preview_autoplay`).
     pub(crate) preview_autoplay: bool,
+    /// The preview being loaded was reached by the arrow keys or by the file
+    /// before it ending, not by a click: with autoplay on, it plays.
+    pub(crate) preview_load_plays: bool,
+    /// The file in the player ended and the next was selected; the next
+    /// render opens and plays it (`media_ended`).
+    pub(crate) preview_advance_pending: bool,
     /// The sound file the mouse rests on, playing or about to (`ui.hover_audio`).
     pub(crate) hover_audio: Option<super::hover_audio::HoverAudio>,
     pub(crate) hover_audio_enabled: bool,
@@ -765,6 +771,8 @@ impl ExplorerPane {
             waveforms: Default::default(),
             audio_waveforms: false,
             preview_autoplay: false,
+            preview_load_plays: false,
+            preview_advance_pending: false,
             hover_audio: None,
             hover_audio_enabled: true,
             hover_audio_delay_ms: 400,

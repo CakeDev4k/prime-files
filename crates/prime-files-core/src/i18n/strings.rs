@@ -700,7 +700,7 @@ pub(super) static STRINGS: &[(&str, &str, &str)] = &[
     ("Tipo", "Type", "Tipo"),
     ("Tipo:", "Type:", "Tipo:"),
     ("Tirado de: {commands}.", "Taken from: {commands}.", "Quitado de: {commands}."),
-    ("Tocar ao abrir no visualizador", "Play when the preview opens", "Reproducir al abrir en la vista previa"),
+    ("Reprodução automática", "Autoplay", "Reproducción automática"),
     ("Tocar ao passar o mouse", "Play on hover", "Reproducir al pasar el ratón"),
     (
         "Todos os atalhos voltaram ao padrão.",
@@ -770,9 +770,9 @@ pub(super) static STRINGS: &[(&str, &str, &str)] = &[
     ),
     ("Vídeos", "Videos", "Vídeos"),
     (
-        "Vídeos e sons começam a tocar assim que o visualizador os abre.",
-        "Videos and sounds start playing as soon as the preview opens them.",
-        "Los vídeos y sonidos empiezan a reproducirse en cuanto la vista previa los abre.",
+        "Ao passar pelos arquivos com as setas, vídeos e sons tocam sozinhos, e ao terminar o próximo da pasta começa. Clicar num arquivo abre pausado.",
+        "Moving through files with the arrow keys plays videos and sounds by themselves, and when one ends the next in the folder starts. Clicking a file opens it paused.",
+        "Al recorrer los archivos con las flechas, los vídeos y sonidos se reproducen solos, y al terminar empieza el siguiente de la carpeta. Hacer clic en un archivo lo abre en pausa.",
     ),
     (
         "Windows não consegue reproduzir este arquivo",

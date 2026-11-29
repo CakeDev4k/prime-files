@@ -560,8 +560,8 @@ impl WelcomePage {
             .child(self.config_card(
                 "welcome-autoplay",
                 "icons/film.svg",
-                t!("Tocar ao abrir no visualizador"),
-                t!("Vídeos e sons começam a tocar assim que o visualizador os abre."),
+                t!("Reprodução automática"),
+                t!("Ao passar pelos arquivos com as setas, vídeos e sons tocam sozinhos, e ao terminar o próximo da pasta começa. Clicar num arquivo abre pausado."),
                 ui.preview_autoplay,
                 ("ui", "preview_autoplay"),
                 cx,
@@ -880,7 +880,7 @@ impl WelcomePage {
                 };
                 vec![
                     (t!("Tocar ao passar o mouse"), hover),
-                    (t!("Tocar ao abrir no visualizador"), on(config.ui.preview_autoplay)),
+                    (t!("Reprodução automática"), on(config.ui.preview_autoplay)),
                     (t!("Forma de onda nos ícones"), on(config.ui.audio_waveforms)),
                 ]
             }

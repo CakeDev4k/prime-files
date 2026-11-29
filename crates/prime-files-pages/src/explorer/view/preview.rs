@@ -1713,7 +1713,7 @@ fn render_autoplay(page: &ExplorerPane, cx: &mut Context<ExplorerPane>) -> AnyEl
         .rounded(px(4.0))
         .cursor_pointer()
         .hover(|style| style.bg(rgb(theme::bg_hover())))
-        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(t!("Tocar ao abrir no visualizador")).build(window, cx))
+        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(t!("Reprodução automática")).build(window, cx))
         .on_click(cx.listener(|this, _event, _window, cx| this.toggle_preview_autoplay(cx)))
         .child(
             div()

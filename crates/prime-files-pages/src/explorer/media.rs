@@ -120,6 +120,8 @@ pub(crate) struct MediaPreview {
     pub duration: f64,
     pub playing: bool,
     pub has_video: bool,
+    /// Played to the end (and not started again since).
+    pub ended: bool,
     pub error: Option<String>,
     /// While a video Windows cannot play is converted for the preview
     /// (`video_proxy`): how far, 0..=1, or `Some(None)` with no length known.
@@ -163,7 +165,8 @@ pub(crate) const PEAK_BLOCKS_PER_SECOND: usize = 100;
 
 enum Update {
     Frame(RenderImage),
-    State { position: f64, duration: f64, playing: bool, has_video: bool },
+    /// `ended`: played to the end, not paused before it.
+    State { position: f64, duration: f64, playing: bool, has_video: bool, ended: bool },
     /// The next stretch of `MediaPreview::peaks`.
     Peaks(Vec<f32>),
     /// Converting with FFmpeg (`Some`), or done with it (`None`).
@@ -180,6 +183,7 @@ struct PlayerState {
     duration: f64,
     playing: bool,
     has_video: bool,
+    ended: bool,
 }
 
 /// Whether `now` is news since the last report sent, which it then becomes.
@@ -278,6 +282,7 @@ impl MediaPreview {
             duration: 60.0,
             playing: false,
             has_video: video,
+            ended: false,
             error: None,
             preparing: None,
             peaks: Arc::default(),
@@ -296,11 +301,13 @@ impl MediaPreview {
     /// Starts a player for `path`, paused on its first frame unless
     /// `autoplay`. `slot` finds it again in the view that keeps it, so what
     /// the player sends lands there; once the slot is empty the player ends.
-    /// The pane's preview and the search box's (`palette`) both use it.
+    /// `on_end` runs once when the file has played to its end. The pane's
+    /// preview and the search box's (`palette`) both use it.
     pub(crate) fn start<V: 'static>(
         path: String,
         autoplay: bool,
         slot: fn(&mut V) -> Option<&mut MediaPreview>,
+        on_end: Option<fn(&mut V, &mut Context<V>)>,
         cx: &mut Context<V>,
     ) -> Option<Self> {
         load_saved_volume();
@@ -345,6 +352,7 @@ impl MediaPreview {
                     // A frame and the position come many times a second.
                     let frequent = matches!(update, Update::Frame(_) | Update::State { .. });
                     let surface = media.redraw;
+                    let mut just_ended = false;
                     match update {
                         Update::Frame(frame) => {
                             // The atlas keeps a copy of every image drawn;
@@ -353,7 +361,11 @@ impl MediaPreview {
                                 cx.drop_image(old, None);
                             }
                         }
-                        Update::State { position, duration, playing, has_video } => {
+                        Update::State { position, duration, playing, has_video, ended } => {
+                            // Once per run to the end: a Play from the end
+                            // starts over and clears it.
+                            just_ended = ended && !media.ended;
+                            media.ended = ended;
                             media.position = position;
                             media.duration = duration;
                             media.playing = playing;
@@ -375,6 +387,9 @@ impl MediaPreview {
                     } else {
                         cx.notify();
                     }
+                    if just_ended && let Some(on_end) = on_end {
+                        on_end(view, cx);
+                    }
                     true
                 });
                 if !matches!(alive, Ok(true)) {
@@ -389,6 +404,7 @@ impl MediaPreview {
             duration: 0.0,
             playing: autoplay,
             has_video: false,
+            ended: false,
             error: None,
             preparing: None,
             peaks: Arc::default(),
@@ -448,14 +464,56 @@ impl MediaPreview {
 }
 
 impl ExplorerPane {
-    /// Opens `path` in the preview's player, paused on its first frame.
+    /// Opens `path` in the preview's player. It starts by itself only with
+    /// `ui.preview_autoplay` on and when the file was reached by the arrow
+    /// keys or by the one before it ending (`preview_load_plays`): a click
+    /// picks a file, and a file that sounds the moment it is clicked gets in
+    /// the way of selecting, dragging or renaming it.
     pub(crate) fn open_media_preview(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some(media) = MediaPreview::start(path, self.preview_autoplay, |pane: &mut Self| pane.preview_media.as_mut(), cx)
-        else {
+        let autoplay = self.preview_autoplay && self.preview_load_plays;
+        let Some(media) = MediaPreview::start(
+            path,
+            autoplay,
+            |pane: &mut Self| pane.preview_media.as_mut(),
+            Some(Self::media_ended as fn(&mut Self, &mut Context<Self>)),
+            cx,
+        ) else {
             return;
         };
         self.preview_media = Some(media);
         cx.notify();
+    }
+
+    /// The file in the player played to its end. With autoplay on, the next
+    /// video or sound of the folder is selected and plays, as a playlist;
+    /// the run stops at the last one. Opened on the next frame, which has the
+    /// window a preview needs (`preview_advance_pending`).
+    pub(crate) fn media_ended(&mut self, cx: &mut Context<Self>) {
+        // Full screen is the one file's; and a file opened from inside the
+        // preview's own folder listing is not in the listing's order.
+        if !self.preview_autoplay || self.media_fullscreen {
+            return;
+        }
+        if let Some(index) = self.next_media_index() {
+            self.select_single(index);
+            self.scroll_entry_into_view(index);
+            self.preview_advance_pending = true;
+            cx.notify();
+        }
+    }
+
+    /// The entry after the previewed one, in the listing's order, that the
+    /// player plays; `None` past the last or when the previewed file is not
+    /// in the listing.
+    pub(crate) fn next_media_index(&self) -> Option<usize> {
+        let current = self.preview_path.as_deref()?;
+        let at = self.filtered_entries.iter().position(|entry| entry.path == current)?;
+        self.filtered_entries
+            .iter()
+            .enumerate()
+            .skip(at + 1)
+            .find(|(_, entry)| entry.kind == "file" && is_media(&entry.path))
+            .map(|(index, _)| index)
     }
 
     /// Stops the player and frees its last frame, when the preview moves on.
@@ -957,11 +1015,12 @@ mod platform {
                         duration: engine.GetDuration().max(0.0),
                         playing: !engine.IsPaused().as_bool() && !engine.IsEnded().as_bool(),
                         has_video,
+                        ended: engine.IsEnded().as_bool(),
                     }
                 };
                 if report_if_changed(&mut reported, now) {
-                    let PlayerState { position, duration, playing, has_video } = now;
-                    if updates.send_blocking(Update::State { position, duration, playing, has_video }).is_err() {
+                    let PlayerState { position, duration, playing, has_video, ended } = now;
+                    if updates.send_blocking(Update::State { position, duration, playing, has_video, ended }).is_err() {
                         break Ok(());
                     }
                 }
@@ -1320,7 +1379,7 @@ mod tests {
     // thing every 100 ms, kept it redrawing ten times a second.
     #[test]
     fn the_player_reports_only_what_changed() {
-        let paused = PlayerState { position: 0.0, duration: 1352.0, playing: false, has_video: true };
+        let paused = PlayerState { position: 0.0, duration: 1352.0, playing: false, has_video: true, ended: false };
         let mut last = None;
         assert!(report_if_changed(&mut last, paused), "the first report goes");
         for _ in 0..10 {

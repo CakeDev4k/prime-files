@@ -180,6 +180,7 @@ impl ExplorerPane {
                 }
             }
             Action::NewTab
+            | Action::DuplicateTab
             | Action::GoTo
             | Action::CloseTab
             | Action::SplitVertical

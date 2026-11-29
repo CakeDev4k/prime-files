@@ -242,6 +242,8 @@ pub struct PaneGroupCallbacks<V: 'static> {
     pub on_activate_tab: TabHook<V>,
     /// A tab's close button was clicked: `(pane, tab)`.
     pub on_close_tab: TabHook<V>,
+    /// A tab was right-clicked, for its menu: `(pane, tab)`.
+    pub on_tab_menu: TabHook<V>,
     /// A tab was let go onto a tab of a different pane, or of another window's
     /// page, or onto the empty end of this pane's row: `(dragged_tab_id,
     /// from_window, to_pane, to_index)`. Runs on the page it landed on, which
@@ -263,6 +265,7 @@ impl<V: 'static> Clone for PaneGroupCallbacks<V> {
             on_new_tab: self.on_new_tab.clone(),
             on_activate_tab: self.on_activate_tab.clone(),
             on_close_tab: self.on_close_tab.clone(),
+            on_tab_menu: self.on_tab_menu.clone(),
             on_move_tab: self.on_move_tab.clone(),
             on_group_drag: self.on_group_drag.clone(),
         }
@@ -1348,6 +1351,7 @@ impl<T: PaneItem> PaneGroup<T> {
                 let on_activate_tab = callbacks.on_activate_tab.clone();
                 let on_close_tab = callbacks.on_close_tab.clone();
                 let on_middle_close = callbacks.on_close_tab.clone();
+                let on_tab_menu = callbacks.on_tab_menu.clone();
                 let on_move_tab = callbacks.on_move_tab.clone();
                 let drag_title = SharedString::from(title.clone());
                 let group = SharedString::from(format!("vtab-group-{pane_index}-{tab_index}"));
@@ -1387,6 +1391,13 @@ impl<T: PaneItem> PaneGroup<T> {
                             }),
                         )
                     })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _event, window, cx| {
+                            cx.stop_propagation();
+                            on_tab_menu(this, pane_index, tab_index, window, cx)
+                        }),
+                    )
                     .on_drag(
                         TabDrag { id: tab.entity_id() },
                         move |drag, _offset, window, cx| {
@@ -1567,6 +1578,7 @@ impl<T: PaneItem> PaneGroup<T> {
         let on_move_tab = callbacks.on_move_tab.clone();
         let drag_title = SharedString::from(title.clone());
         let on_middle_close = callbacks.on_close_tab.clone();
+        let on_tab_menu = callbacks.on_tab_menu.clone();
         let group = SharedString::from(format!("tab-group-{pane_index}-{tab_index}"));
 
         div()
@@ -1638,6 +1650,13 @@ impl<T: PaneItem> PaneGroup<T> {
                     }),
                 )
             })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _event, window, cx| {
+                    cx.stop_propagation();
+                    on_tab_menu(this, pane_index, tab_index, window, cx)
+                }),
+            )
             .on_drag(
                 TabDrag { id: tab_id },
                 move |drag, _offset, window, cx| {

@@ -45,6 +45,7 @@ pub enum Action {
     ZoomOut,
     ZoomReset,
     NewTab,
+    DuplicateTab,
     GoTo,
     CloseTab,
     SplitVertical,
@@ -138,6 +139,8 @@ pub const ACTIONS: &[ActionInfo] = &[
     info(Action::FilterBar, "filter_bar", SEARCH, crate::k!("Barra de filtros"), &["ctrl-shift-l"]),
     info(Action::AnalyzeStorage, "analyze_storage", VIEW, crate::k!("Analisar o espaço em disco"), &["ctrl-shift-s"]),
     info(Action::NewTab, "new_tab", PANES, crate::k!("Nova aba"), &["ctrl-t"]),
+    // Ctrl+Shift+K, as in Edge: Explorer has the menu entry and no key.
+    info(Action::DuplicateTab, "duplicate_tab", PANES, crate::k!("Duplicar aba"), &["ctrl-shift-k"]),
     info(
         Action::GoTo,
         "go_to",

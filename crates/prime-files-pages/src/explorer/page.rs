@@ -84,6 +84,8 @@ actions!(
         FocusPrevPane,
         /// Open a new tab in the active pane, at `[ui] new_tab_path`.
         NewTab,
+        /// Open a tab on the active tab's folder, beside it.
+        DuplicateTab,
         /// Open the box that searches the computer or takes a typed path.
         GoTo,
         /// Close the active tab (closing the pane if it was its last tab).
@@ -124,6 +126,7 @@ pub fn rebind_shortcuts(cx: &mut App) {
     use prime_files_core::shortcuts::{Action, chords};
     let page_actions = [
         Action::NewTab,
+        Action::DuplicateTab,
         Action::GoTo,
         Action::CloseTab,
         Action::SplitVertical,
@@ -152,6 +155,7 @@ pub fn rebind_shortcuts(cx: &mut App) {
     for (keys, action) in &wanted {
         bindings.push(match action {
             Action::NewTab => KeyBinding::new(keys, NewTab, context),
+            Action::DuplicateTab => KeyBinding::new(keys, DuplicateTab, context),
             Action::GoTo => KeyBinding::new(keys, GoTo, context),
             Action::CloseTab => KeyBinding::new(keys, CloseTab, context),
             Action::SplitVertical => KeyBinding::new(keys, SplitVertical, context),
@@ -513,6 +517,92 @@ impl ExplorerPage {
             return;
         };
         self.add_tab_at(pane_index, start, window, cx);
+    }
+
+    /// Opens a tab on the folder of the tab at `(pane_index, tab_index)`, right
+    /// after it, and brings it forward: Explorer's "Duplicate tab" (issue #70).
+    /// The tab need not be the active one: the menu opens on any tab.
+    pub(crate) fn duplicate_tab(
+        &mut self,
+        pane_index: usize,
+        tab_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.group.tab(pane_index, tab_index) else {
+            return;
+        };
+        let (cwd, sidebar_visible) = {
+            let source = source.read(cx);
+            (source.cwd.clone(), source.sidebar_visible)
+        };
+        let Some(tab) = self.group.add_tab(pane_index, window, cx) else {
+            return;
+        };
+        // `add_tab` appends; the copy goes beside its original, as Explorer's
+        // and the browsers' do. The reorder keeps the new tab the active one.
+        let last = self.group.tab_count(pane_index) - 1;
+        self.group.reorder_tab(pane_index, last, tab_index + 1);
+        self.subscribe_tab(&tab, cx);
+        self.configure_tab(&tab, Some(cwd), sidebar_visible, cx);
+        self.group.set_active(pane_index, window, cx);
+        self.group.focus_active(window, cx);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// The menu of a tab's right click: Duplicate and Close, for the tab
+    /// under the pointer, which need not be the active one.
+    fn open_tab_menu(&mut self, pane_index: usize, tab_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::shell_menu::{self, Choice, Entry, Request, Target};
+        const DUPLICATE: u32 = 1;
+        const CLOSE: u32 = 2;
+        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+            return;
+        };
+        let Some(tab_id) = self.group.tab(pane_index, tab_index).map(|tab| tab.entity_id()) else {
+            return;
+        };
+        let own = vec![
+            Entry::command(DUPLICATE, prime_files_core::t!("Duplicar aba")).with_icon("icons/copy.svg"),
+            Entry::Separator,
+            Entry::command(CLOSE, prime_files_core::t!("Fechar aba")).with_icon("icons/close.svg"),
+        ];
+        let dark = prime_files_ui::theme::theme::is_dark();
+        // The menu runs its own message loop until it closes: from a task, so
+        // the app is not borrowed meanwhile. The tab is found again by its id
+        // afterwards: it can have moved, or closed, while the menu was open.
+        cx.spawn_in(
+            window,
+            async move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncWindowContext| {
+                let choice = shell_menu::show(&Request {
+                    hwnd: hwnd as isize,
+                    target: &Target::None,
+                    own: &own,
+                    before: &[],
+                    own_first: true,
+                    extended: false,
+                    dark,
+                    intercept: &[],
+                    hide: &[],
+                });
+                let Choice::Own(id) = choice else {
+                    return;
+                };
+                this.update_in(cx, |this, window, cx| {
+                    let Some((pane, tab)) = this.group.locate_tab(tab_id) else {
+                        return;
+                    };
+                    match id {
+                        DUPLICATE => this.duplicate_tab(pane, tab, window, cx),
+                        CLOSE => this.close_tab_in_pane(pane, tab, window, cx),
+                        _ => {}
+                    }
+                })
+                .ok();
+            },
+        )
+        .detach();
     }
 
     /// Adds a tab in `pane_index` at `start`, then activates and focuses it.
@@ -1405,6 +1495,9 @@ impl ExplorerPage {
             on_close_tab: Rc::new(|this: &mut Self, pane, tab, window, cx| {
                 this.close_tab_in_pane(pane, tab, window, cx)
             }),
+            on_tab_menu: Rc::new(|this: &mut Self, pane, tab, window, cx| {
+                this.open_tab_menu(pane, tab, window, cx)
+            }),
             on_move_tab: Rc::new(|this: &mut Self, dragged, from_window, to_pane, to_index, window, cx| {
                 this.move_tab(dragged, from_window, to_pane, to_index, window, cx)
             }),
@@ -2185,6 +2278,11 @@ impl Render for ExplorerPage {
             }))
             // Ctrl+Shift+T opens the box that searches the computer or takes
             // a typed path.
+            .on_action(cx.listener(|this, _: &DuplicateTab, window, cx| {
+                let pane = this.group.active();
+                let tab = this.group.active_tab(pane);
+                this.duplicate_tab(pane, tab, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &GoTo, window, cx| {
                 this.toggle_palette(window, cx);
             }))

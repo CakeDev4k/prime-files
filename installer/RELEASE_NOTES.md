@@ -4,6 +4,7 @@ Explorador de arquivos para Windows, rápido, escrito em Rust.
 
 ### Novidades da 0.3.13
 
+- **Reprodução automática repensada**: com ela ligada, clicar num vídeo ou som abre pausado, para selecionar, arrastar ou renomear sem ele começar a tocar. Andar pelos arquivos com as setas toca cada um sozinho, e quando um termina o próximo vídeo ou som da pasta começa.
 - **Duplicar aba**: botão direito numa aba › Duplicar aba, ou Ctrl+Shift+K. A cópia abre na mesma pasta, logo ao lado (#70).
 - **Coluna Criado** na vista Detalhes: botão direito no cabeçalho › Data de criação. "Criado" também pode ser a ordenação padrão, em Configurações (#67).
 - **Arrastar abas entre painéis e janelas**, levando junto o terminal que estava aberto nela. Contribuição de EternalShade3D (PR #69).

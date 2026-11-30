@@ -1,3 +1,29 @@
+## Prime Files 0.3.14
+
+Explorador de arquivos para Windows, rápido, escrito em Rust.
+
+### Novidades da 0.3.14
+
+- **Salvar, abrir e escolher pasta de outros programas no Prime Files**: as janelas do Windows para salvar, abrir, importar e escolher pasta viram uma tela do Prime Files, inclusive no Premiere e nas janelas antigas de abrir e de pasta. "Usar a janela do Windows" ou Esc devolvem a original. Salvar e abrir se desligam em Configurações › Integrações. Programas abertos como administrador continuam com a janela deles.
+- **Miniatura ao salvar uma imagem**: nos navegadores aparece a própria imagem, quando está no cache ou já sendo baixada; nos outros programas, a janela deles. Pare o mouse em cima para ver grande.
+- **Configurações de cada grupo da barra lateral**: a engrenagem em Configurações › Barra lateral › Grupos muda só aquele grupo: altura das linhas, título, cartão, discos, celulares, limites e mais.
+- **Acesso rápido do seu jeito**: só fixados, só frequentes ou tudo, com ordem, limites, árvore e a pasta de cima ao lado do nome.
+- **A prévia da barra lateral nas Configurações é a barra de verdade**, e passar o mouse num grupo mostra qual parte ele é.
+- **Clique do meio abre nova aba** também no visualizador, no Ctrl+T e na busca rápida.
+
+## Prime Files 0.3.13
+
+Explorador de arquivos para Windows, rápido, escrito em Rust.
+
+### Novidades da 0.3.13
+
+- **Reprodução automática repensada**: com ela ligada, clicar num vídeo ou som abre pausado, para selecionar, arrastar ou renomear sem ele começar a tocar. Andar pelos arquivos com as setas toca cada um sozinho, e quando um termina o próximo vídeo ou som da pasta começa.
+- **Duplicar aba**: botão direito numa aba › Duplicar aba, ou Ctrl+Shift+K. A cópia abre na mesma pasta, logo ao lado (#70).
+- **Coluna Criado** na vista Detalhes: botão direito no cabeçalho › Data de criação. "Criado" também pode ser a ordenação padrão, em Configurações (#67).
+- **Arrastar abas entre painéis e janelas**, levando junto o terminal que estava aberto nela. Contribuição de EternalShade3D (PR #69).
+- **Hora na coluna Modificado**: em Configurações, escolha entre só a data ou data e hora. Contribuição de EternalShade3D (PR #68).
+- **Instalador em espanhol**, e o idioma escolhido no instalador vira o idioma do app na primeira instalação. Filtros da busca também em espanhol (carpeta:, archivo:, tamaño:, fecha:, extensión:, en:). Contribuição de FranciscoArias10 (PR #71).
+
 ## Prime Files 0.3.12
 
 Explorador de arquivos para Windows, rápido, escrito em Rust.

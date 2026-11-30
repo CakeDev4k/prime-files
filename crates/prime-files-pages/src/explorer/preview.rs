@@ -383,7 +383,7 @@ impl ExplorerPane {
                 if pane.active_path.as_deref() == Some(path.as_str())
                     && pane.preview_path.as_deref() != Some(path.as_str())
                 {
-                    pane.open_preview(path, window, cx);
+                    pane.open_preview_playing(path, true, window, cx);
                 }
             })
             .log_err();
@@ -502,9 +502,23 @@ impl ExplorerPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_preview_playing(path, false, window, cx);
+    }
+
+    /// [`Self::open_preview`], saying whether media plays by itself when
+    /// autoplay is on: the arrow keys and a playlist's next file do, a click
+    /// does not.
+    pub(crate) fn open_preview_playing(
+        &mut self,
+        path: String,
+        plays: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.preview_back.clear();
         // A pick in the listing takes the keys back from the preview's folder.
         self.preview_listing_focused = false;
+        self.preview_load_plays = plays;
         self.load_preview(path, window, cx);
     }
 
@@ -514,12 +528,14 @@ impl ExplorerPane {
         if let Some(current) = self.preview_path.take() {
             self.preview_back.push(current);
         }
+        self.preview_load_plays = false;
         self.load_preview(path, window, cx);
     }
 
     /// Back to what the preview showed before the last [`Self::preview_into`].
     pub(crate) fn preview_go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.preview_back.pop() {
+            self.preview_load_plays = false;
             self.load_preview(previous, window, cx);
         }
     }

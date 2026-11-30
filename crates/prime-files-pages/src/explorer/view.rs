@@ -105,6 +105,11 @@ pub fn render(
     {
         page.open_preview(path, window, cx);
     }
+    if std::mem::take(&mut page.preview_advance_pending)
+        && let Some(path) = page.active_path.clone()
+    {
+        page.open_preview_playing(path, true, window, cx);
+    }
     page.update_editor_search(window, cx);
     if !page.focus_requested {
         page.focus_requested = true;

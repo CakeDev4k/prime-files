@@ -466,6 +466,7 @@ impl WelcomePage {
                             (t!("Modificado"), ui.default_sort == SortOrder::Modified, "\"modified\""),
                             (t!("Tamanho"), ui.default_sort == SortOrder::Size, "\"size\""),
                             (t!("Tipo"), ui.default_sort == SortOrder::Kind, "\"kind\""),
+                            (t!("Criado"), ui.default_sort == SortOrder::Created, "\"created\""),
                         ],
                         cx,
                     ))
@@ -559,8 +560,8 @@ impl WelcomePage {
             .child(self.config_card(
                 "welcome-autoplay",
                 "icons/film.svg",
-                t!("Tocar ao abrir no visualizador"),
-                t!("Vídeos e sons começam a tocar assim que o visualizador os abre."),
+                t!("Reprodução automática"),
+                t!("Ao passar pelos arquivos com as setas, vídeos e sons tocam sozinhos, e ao terminar o próximo da pasta começa. Clicar num arquivo abre pausado."),
                 ui.preview_autoplay,
                 ("ui", "preview_autoplay"),
                 cx,
@@ -860,6 +861,7 @@ impl WelcomePage {
                     SortOrder::Modified => t!("Modificado"),
                     SortOrder::Size => t!("Tamanho"),
                     SortOrder::Kind => t!("Tipo"),
+                    SortOrder::Created => t!("Criado"),
                 };
                 let direction = if config.ui.default_sort_descending { t!("Decrescente") } else { t!("Crescente") };
                 vec![
@@ -878,7 +880,7 @@ impl WelcomePage {
                 };
                 vec![
                     (t!("Tocar ao passar o mouse"), hover),
-                    (t!("Tocar ao abrir no visualizador"), on(config.ui.preview_autoplay)),
+                    (t!("Reprodução automática"), on(config.ui.preview_autoplay)),
                     (t!("Forma de onda nos ícones"), on(config.ui.audio_waveforms)),
                 ]
             }
@@ -1742,7 +1744,8 @@ fn sort_preview(config: &Config) -> Div {
         let key = match ui.default_sort {
             SortOrder::Name => a.name.trim_start_matches('.').to_lowercase().cmp(&b.name.trim_start_matches('.').to_lowercase()),
             // Newest first is "descending" in the listing too.
-            SortOrder::Modified => b.age.cmp(&a.age),
+            // The example files have one age: made when last changed.
+            SortOrder::Modified | SortOrder::Created => b.age.cmp(&a.age),
             SortOrder::Size => a.size.cmp(&b.size),
             SortOrder::Kind => a.kind.cmp(b.kind).then(a.name.cmp(b.name)),
         };

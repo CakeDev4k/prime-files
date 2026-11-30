@@ -2225,6 +2225,7 @@ impl SettingsPage {
                         (t!("Modificado"), ui.default_sort == SortOrder::Modified, "\"modified\""),
                         (t!("Tamanho"), ui.default_sort == SortOrder::Size, "\"size\""),
                         (t!("Tipo"), ui.default_sort == SortOrder::Kind, "\"kind\""),
+                        (t!("Criado"), ui.default_sort == SortOrder::Created, "\"created\""),
                     ],
                     ("ui", "default_sort"),
                     cx,
@@ -2245,6 +2246,20 @@ impl SettingsPage {
                 ),
             )
             .reset(("ui", "default_sort_descending"), !ui.default_sort_descending, "false"),
+            Row::hint(
+                t!("Formato da data"),
+                t!("Como a coluna Modificado mostra a data: só o dia, ou o dia e a hora."),
+                self.config_choice(
+                    "date-format",
+                    &[
+                        (t!("Só data"), ui.date_format == config::DateFormat::Date, "\"date\""),
+                        (t!("Data e hora"), ui.date_format == config::DateFormat::DateTime, "\"date_time\""),
+                    ],
+                    ("ui", "date_format"),
+                    cx,
+                ),
+            )
+            .reset(("ui", "date_format"), ui.date_format == config::DateFormat::Date, "\"date\""),
         ])]
     }
 
@@ -2295,8 +2310,8 @@ impl SettingsPage {
                 t!("Visualizador e ícones"),
                 vec![
                     Row::hint(
-                        t!("Tocar ao abrir no visualizador"),
-                        t!("Vídeos e sons começam a tocar assim que o visualizador os abre."),
+                        t!("Reprodução automática"),
+                        t!("Ao passar pelos arquivos com as setas, vídeos e sons tocam sozinhos, e ao terminar o próximo da pasta começa. Clicar num arquivo abre pausado."),
                         self.switch("preview-autoplay", ui.preview_autoplay, ("ui", "preview_autoplay"), cx),
                     )
                     .reset(("ui", "preview_autoplay"), !ui.preview_autoplay, "false"),

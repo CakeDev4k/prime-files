@@ -51,6 +51,10 @@ pub(crate) struct FolderView {
 pub(crate) struct SavedColumns {
     pub widths: [f32; 4],
     pub hidden: [f32; 4],
+    /// The Created column's width and hidden width, apart from the four
+    /// above so a view saved before it existed still reads (issue #67).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<(f32, f32)>,
 }
 
 /// [`GroupBy`] as stored, for the same reason as [`SavedSort`].

@@ -80,10 +80,11 @@ enum Command {
     SortCreated,
     AnalyzeStorage,
     AnalyzeStorageHere,
+    ColumnCreated,
 }
 
 impl Command {
-    const ALL: [Command; 63] = [
+    const ALL: [Command; 64] = [
         Command::ViewList,
         Command::ViewGrid,
         Command::ViewTree,
@@ -147,6 +148,7 @@ impl Command {
         Command::SortCreated,
         Command::AnalyzeStorage,
         Command::AnalyzeStorageHere,
+        Command::ColumnCreated,
     ];
 
     fn from_id(id: u32) -> Option<Self> {
@@ -891,10 +893,11 @@ impl ExplorerPane {
                                 self.fit_column(column);
                             }
                         }
-                        Some(Command::FitAllColumns) => (0..4).for_each(|column| self.fit_column(column)),
+                        Some(Command::FitAllColumns) => (0..5).for_each(|column| self.fit_column(column)),
                         Some(Command::ColumnType) => self.toggle_column(1),
                         Some(Command::ColumnSize) => self.toggle_column(2),
                         Some(Command::ColumnModified) => self.toggle_column(3),
+                        Some(Command::ColumnCreated) => self.toggle_column(4),
                         _ => {}
                     }
                     self.remember_folder_view(cx);
@@ -1229,6 +1232,7 @@ impl ExplorerPane {
                 t!("Data de modificação"),
                 self.column_visible(3),
             ),
+            Entry::check(Command::ColumnCreated as u32, t!("Data de criação"), self.column_visible(4)),
         ];
         self.show_menu(MenuPurpose::Columns(column), own, hwnd, window, cx);
     }
@@ -1587,6 +1591,7 @@ impl ExplorerPane {
             | Command::ColumnType
             | Command::ColumnSize
             | Command::ColumnModified
+            | Command::ColumnCreated
             | Command::RenameTag
             | Command::DeleteTag
             | Command::RemoveNetworkPlace

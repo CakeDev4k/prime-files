@@ -169,12 +169,17 @@ pub struct ExplorerPane {
     pub col_size_width: f32,
     /// Width of the modified-time column.
     pub col_modified_width: f32,
+    /// Width of the creation-time column (issue #67); 0 while hidden, which
+    /// it is out of the box, as in Explorer.
+    pub col_created_width: f32,
+    /// How the modified-time column writes its date (`ui.date_format`).
+    pub date_format: config::DateFormat,
     /// Width of the action column.
     pub col_action_width: f32,
     // The width each column had before it was hidden from the header's menu
     // (0 while it is shown). A hidden column is one of width 0, so every
     // layout that sums or reads the widths already leaves it out.
-    pub(crate) hidden_column_widths: [f32; 4],
+    pub(crate) hidden_column_widths: [f32; 5],
     // Resize state
     /// The column currently being resized by a drag, if any.
     pub resizing_column: Option<ResizingColumn>,
@@ -427,6 +432,12 @@ pub struct ExplorerPane {
     pub(crate) audio_waveforms: bool,
     /// Whether media opened in the preview starts playing (`ui.preview_autoplay`).
     pub(crate) preview_autoplay: bool,
+    /// The preview being loaded was reached by the arrow keys or by the file
+    /// before it ending, not by a click: with autoplay on, it plays.
+    pub(crate) preview_load_plays: bool,
+    /// The file in the player ended and the next was selected; the next
+    /// render opens and plays it (`media_ended`).
+    pub(crate) preview_advance_pending: bool,
     /// The sound file the mouse rests on, playing or about to (`ui.hover_audio`).
     pub(crate) hover_audio: Option<super::hover_audio::HoverAudio>,
     pub(crate) hover_audio_enabled: bool,
@@ -656,8 +667,10 @@ impl ExplorerPane {
             col_type_width: config::COL_TYPE_WIDTH,
             col_size_width: config::COL_SIZE_WIDTH,
             col_modified_width: config::COL_MODIFIED_WIDTH,
+            col_created_width: 0.0,
+            date_format: prime_files_core::config::Ui::default().date_format,
             col_action_width: config::COL_ACTION_WIDTH,
-            hidden_column_widths: [0.0; 4],
+            hidden_column_widths: [0.0, 0.0, 0.0, 0.0, config::COL_MODIFIED_WIDTH],
             resizing_column: None,
             focus_handle,
             focus_requested: false,
@@ -761,6 +774,8 @@ impl ExplorerPane {
             waveforms: Default::default(),
             audio_waveforms: false,
             preview_autoplay: false,
+            preview_load_plays: false,
+            preview_advance_pending: false,
             hover_audio: None,
             hover_audio_enabled: true,
             hover_audio_delay_ms: 400,
@@ -1289,6 +1304,7 @@ impl ExplorerPane {
             + self.col_type_width
             + self.col_size_width
             + self.col_modified_width
+            + self.col_created_width
             + self.col_action_width
             + config::TABLE_HORIZONTAL_PADDING
     }
@@ -1449,6 +1465,21 @@ impl ExplorerPane {
             self.rows_generation += 1;
             cx.notify();
         }
+        if self.date_format != ui.date_format {
+            self.date_format = ui.date_format;
+            // Both date columns: the format is the same for the two.
+            for column in [3, 4] {
+                if self.column_visible(column) {
+                    // The column has to fit the longer value, or the time is ellipsed.
+                    self.fit_column(column);
+                } else {
+                    // A hidden column keeps its saved width in step with the format,
+                    // so showing it again does not clip the time.
+                    self.hidden_column_widths[column] = self.fitted_width(column);
+                }
+            }
+            cx.notify();
+        }
         if changed {
             self.apply_filter();
             cx.notify();
@@ -1495,7 +1526,12 @@ impl ExplorerPane {
                     self.col_type_width = kind;
                     self.col_size_width = size;
                     self.col_modified_width = modified;
-                    self.hidden_column_widths = columns.hidden;
+                    self.hidden_column_widths[..4].copy_from_slice(&columns.hidden);
+                    // Saved before the column existed: it stays hidden.
+                    let (created, created_hidden) =
+                        columns.created.unwrap_or((0.0, config::COL_MODIFIED_WIDTH));
+                    self.col_created_width = created;
+                    self.hidden_column_widths[4] = created_hidden;
                     self.update_item_sizes();
                 }
                 // The grouping belongs to the folder, as in Explorer: grouped
@@ -1534,7 +1570,13 @@ impl ExplorerPane {
                         self.col_size_width,
                         self.col_modified_width,
                     ],
-                    hidden: self.hidden_column_widths,
+                    hidden: [
+                        self.hidden_column_widths[0],
+                        self.hidden_column_widths[1],
+                        self.hidden_column_widths[2],
+                        self.hidden_column_widths[3],
+                    ],
+                    created: Some((self.col_created_width, self.hidden_column_widths[4])),
                 }),
                 group: Some(self.group_by.into()),
             },
@@ -1549,6 +1591,7 @@ fn sort_key_from_config(order: config::SortOrder) -> SortKey {
         config::SortOrder::Modified => SortKey::Modified,
         config::SortOrder::Size => SortKey::Size,
         config::SortOrder::Kind => SortKey::Type,
+        config::SortOrder::Created => SortKey::Created,
     }
 }
 
@@ -1574,5 +1617,6 @@ mod tests {
         assert!(sort_key_from_config(config::SortOrder::Modified) == SortKey::Modified);
         assert!(sort_key_from_config(config::SortOrder::Size) == SortKey::Size);
         assert!(sort_key_from_config(config::SortOrder::Kind) == SortKey::Type);
+        assert!(sort_key_from_config(config::SortOrder::Created) == SortKey::Created);
     }
 }

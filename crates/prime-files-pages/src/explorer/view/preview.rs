@@ -682,6 +682,15 @@ pub fn render(
         .flex()
         .flex_col()
         .when(!page.framed.preview, |this| this.bg(rgb(theme::bg())))
+        // The wheel button anywhere no item (or drag of a zoomed picture)
+        // took it: what is on the preview, in a tab of its own.
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                this.open_previewed_in_new_tab(cx);
+            }),
+        )
         .child(
             // Header. Matches the listing's column-header height so the two
             // line up across the divider between the panes.
@@ -1421,6 +1430,11 @@ pub(crate) fn render_media(page: &ExplorerPane, cx: &mut Context<ExplorerPane>) 
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                            // Not zoomed there is nothing to drag along: the
+                            // panel takes the press, for a new tab.
+                            if this.preview_zoom <= 1.0 {
+                                return;
+                            }
                             this.preview_pan = Some(event.position);
                             cx.stop_propagation();
                         }),
@@ -2301,6 +2315,20 @@ fn listing_menu(ix: usize, cx: &mut Context<ExplorerPane>) -> impl Fn(&MouseDown
     })
 }
 
+// The wheel button on item `ix`: a tab of its own, as on a file of the
+// listing itself. An archive's entry has no place of its own: the press goes
+// on to the panel, which shows the archive.
+fn listing_new_tab(
+    item: &crate::explorer::preview_listing::ListingItem,
+    cx: &mut Context<ExplorerPane>,
+) -> Option<impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static> {
+    let (path, is_dir) = (item.path.clone()?, item.is_dir);
+    Some(cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+        cx.stop_propagation();
+        this.open_path_in_new_tab(&path, is_dir, true, cx);
+    }))
+}
+
 // Whether `item` is the archive entry a drag out is still extracting.
 fn extracting_entry(page: &ExplorerPane, item: &crate::explorer::preview_listing::ListingItem) -> bool {
     page.archive_extracting.is_some() && page.archive_extracting == item.archive_member
@@ -2444,6 +2472,7 @@ fn render_listing_rows(
                         .id(("preview-listing-row", ix))
                         .relative()
                         .when_some(press, |row, press| row.on_mouse_down(MouseButton::Left, press))
+                        .when_some(listing_new_tab(&item, cx), |row, open| row.on_mouse_down(MouseButton::Middle, open))
                         .when(item.path.is_some(), |row| row.on_mouse_down(MouseButton::Right, listing_menu(ix, cx)))
                         .h(px(row))
                         .w_full()
@@ -2548,6 +2577,9 @@ fn render_listing_grid(
                                 .when(picked, |cell| cell.bg(rgb(theme::accent_subtle())))
                                 .when(!picked, |cell| cell.hover(|style| style.bg(rgb(theme::bg_secondary()))))
                                 .when_some(press, |cell, press| cell.on_mouse_down(MouseButton::Left, press))
+                                .when_some(listing_new_tab(&item, cx), |cell, open| {
+                                    cell.on_mouse_down(MouseButton::Middle, open)
+                                })
                                 .when(item.path.is_some(), |cell| {
                                     cell.on_mouse_down(MouseButton::Right, listing_menu(ix, cx))
                                 })

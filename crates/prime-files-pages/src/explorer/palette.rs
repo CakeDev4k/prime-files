@@ -241,6 +241,9 @@ pub(crate) enum Chosen {
     /// A file to open in its program (or send to the dialog waiting for
     /// one): the preview's Open.
     Open(String),
+    /// A folder, or the folder a file is in with it selected, in a new tab
+    /// (the wheel button), whatever Enter would do.
+    NewTab { path: String, dir: bool },
     /// Enter with nothing typed and nothing chosen.
     Empty,
 }
@@ -610,6 +613,19 @@ pub(crate) trait PaletteBox: PaletteHost {
             None if empty => Chosen::Empty,
             None => return,
         };
+        self.palette_chose(chosen, window, cx);
+    }
+
+    // The wheel button on the row `index`: a new tab on it. A tab already
+    // open is only gone to.
+    fn open_row_in_new_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.palette_ref().and_then(|palette| palette.rows.get(index)).cloned();
+        let chosen = match row {
+            Some(Row::Tab { id, .. }) => Chosen::Tab(id),
+            Some(Row::Typed { path, dir }) | Some(Row::Hit { path, dir, .. }) => Chosen::NewTab { path, dir },
+            None => return,
+        };
+        self.close_palette(window, cx);
         self.palette_chose(chosen, window, cx);
     }
 
@@ -1297,6 +1313,7 @@ pub(crate) trait PaletteBox: PaletteHost {
                     .child(super::view::listing::truncate_middle(&folder, ((width * 0.4 / 6.5) as usize).max(12))),
             );
 
+        let previewed = path.clone();
         Some(
             div()
                 .id("palette-preview")
@@ -1305,6 +1322,16 @@ pub(crate) trait PaletteBox: PaletteHost {
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
+                // The wheel button too does what it does on the hit.
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |page, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let path = previewed.clone();
+                        page.close_palette(window, cx);
+                        page.palette_chose(Chosen::NewTab { path, dir: false }, window, cx);
+                    }),
+                )
                 // The file's own menu, as on its hit in the list.
                 .on_mouse_down(
                     MouseButton::Right,
@@ -1775,7 +1802,7 @@ impl PaletteHost for ExplorerPage {
             // found anywhere and sent at once, as Listary's bar under the
             // dialog does (the owner, 07/11/2026); a folder opens in the tab
             // on screen, as it would in the dialog.
-            Chosen::Path { path, dir, .. } if crate::file_dialog::picking().is_some() => {
+            Chosen::Path { path, dir, .. } if self.group.active_pane().read(cx).answers_dialog() => {
                 let pane = self.group.active_pane().clone();
                 if dir {
                     pane.update(cx, |pane, cx| pane.change_dir(path, window, cx));
@@ -1787,7 +1814,12 @@ impl PaletteHost for ExplorerPage {
                 let (folder, select) = folder_and_selection(&path, dir);
                 self.open_in_new_tab(folder, select, false, window, cx);
             }
-            Chosen::Open(path) if crate::file_dialog::picking().is_some() => {
+            Chosen::NewTab { path, dir } => {
+                let (folder, select) = folder_and_selection(&path, dir);
+                let background = self.background_tabs;
+                self.open_in_new_tab(folder, select, background, window, cx);
+            }
+            Chosen::Open(path) if self.group.active_pane().read(cx).answers_dialog() => {
                 let pane = self.group.active_pane().clone();
                 pane.update(cx, |pane, cx| pane.send_to_dialog(vec![path], window, cx));
             }
@@ -2055,6 +2087,13 @@ fn pressable<E: InteractiveElement + StatefulInteractiveElement, H: PaletteBox>(
                     palette.press = draggable.then_some((index, event.position));
                     cx.notify();
                 }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |page, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                page.open_row_in_new_tab(index, window, cx);
             }),
         )
         // The right button: the hit's menu, as a file's in the listing.

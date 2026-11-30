@@ -2447,6 +2447,24 @@ impl ExplorerPane {
         cx.emit(event);
     }
 
+    /// The file or folder on the preview, in a tab of its own. Which of the
+    /// two it is takes the disk, asked off the UI thread.
+    pub(crate) fn open_previewed_in_new_tab(&mut self, cx: &mut Context<Self>) {
+        use prime_files_core::telemetry::LogErr;
+        let Some(path) = self.preview_path.clone() else {
+            return;
+        };
+        let is_dir = super::ask_disk::ask(cx, {
+            let path = path.clone();
+            move || std::path::Path::new(&path).is_dir()
+        });
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let is_dir = is_dir.await.unwrap_or(false);
+            this.update(cx, |page, cx| page.open_path_in_new_tab(&path, is_dir, true, cx)).log_err();
+        })
+        .detach();
+    }
+
     /// The middle button on the item at `ix`: a tab of its own, as in a
     /// browser.
     pub(crate) fn open_entry_in_new_tab(&mut self, ix: usize, cx: &mut Context<Self>) {

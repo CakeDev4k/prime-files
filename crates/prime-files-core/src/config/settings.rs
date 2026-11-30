@@ -219,6 +219,14 @@ pub struct Explorer {
     /// Whether "show in folder" from other programs (Premiere's Reveal in
     /// Explorer, a browser's Show in folder) opens here instead of Explorer.
     pub reveal_from_other_apps: bool,
+    /// Whether the "Save as" dialog of other programs is replaced by Prime
+    /// Files.
+    pub save_in_prime_files: bool,
+    /// Whether the "Save as" screen shows the picture being saved.
+    pub save_preview: bool,
+    /// Whether the "Open" dialog of any program (Premiere's import) is
+    /// replaced by Prime Files. Off, only the browsers' is.
+    pub open_in_prime_files: bool,
     /// Whether a tab opened with the middle button stays behind the current
     /// one, as in a browser (issue #6). Off by default since 07/11/2026: the
     /// owner wants to land on the tab just opened. "Open in new tab" in the
@@ -239,6 +247,9 @@ impl Default for Explorer {
             synced_panes: false,
             restore_tabs: true,
             reveal_from_other_apps: true,
+            save_in_prime_files: true,
+            save_preview: true,
+            open_in_prime_files: true,
             background_tabs: false,
             open_from_other_apps: OpenFromOtherApps::NewTab,
         }
@@ -479,6 +490,77 @@ pub struct Sidebar {
     pub recent_count: Option<u32>,
     /// Each group in a card of its own, as One Commander's.
     pub cards: Option<bool>,
+    /// What a group does apart from the others, as `[sidebar.groups.drives]`.
+    pub groups: std::collections::BTreeMap<SidebarSection, SidebarGroup>,
+}
+
+/// One group's own settings. A part left out follows the sidebar's; a part
+/// the group has no use for (a tree, for the tags) is ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SidebarGroup {
+    /// The group under its name, which a click folds.
+    pub headers: Option<bool>,
+    /// The group in a card of its own.
+    pub cards: Option<bool>,
+    /// How tall the group's rows are.
+    pub density: Option<SidebarDensity>,
+    /// The drives open into their folders.
+    pub tree: Option<bool>,
+    /// Lines down each level of the group's tree.
+    pub tree_lines: Option<bool>,
+    /// How full each drive is.
+    pub drive_usage: Option<DriveUsage>,
+    /// How a drive is named.
+    pub drive_label: Option<DriveLabel>,
+    /// The phones and cameras under the drives. Shown by default.
+    pub devices: Option<bool>,
+    /// How many items the group lists at most, 1..=50. All by default.
+    pub limit: Option<u32>,
+    /// Quick access: what it lists.
+    pub show: Option<QuickShow>,
+    /// Quick access: in which order.
+    pub order: Option<QuickOrder>,
+    /// Quick access: how many frequent folders at most, 1..=50. All by
+    /// default.
+    pub frequent_limit: Option<u32>,
+    /// Quick access: the folder each one is in, after its name. Off by
+    /// default.
+    pub parents: Option<bool>,
+    /// The pin after the names of pinned folders. Shown by default.
+    pub pins: Option<bool>,
+    /// How many items carry each tag. Shown by default.
+    pub counts: Option<bool>,
+    /// The row that adds to the group ("New group", "Add network place").
+    /// Shown by default.
+    pub add_row: Option<bool>,
+}
+
+/// What Quick access lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuickShow {
+    /// Only the folders pinned to it.
+    Pinned,
+    /// Only the folders Windows adds by itself.
+    Frequent,
+}
+
+/// The order of Quick access; left out, Windows' own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuickOrder {
+    /// The frequent folders, then the pinned ones.
+    FrequentFirst,
+    /// By name, pinned and frequent together.
+    Name,
+}
+
+impl SidebarGroup {
+    /// The keys a style's choice clears, as [`Sidebar::OVERRIDES`]: what the
+    /// style says nothing about stays.
+    pub const OVERRIDES: [&'static str; 7] =
+        ["headers", "cards", "density", "tree", "tree_lines", "drive_usage", "drive_label"];
 }
 
 /// Whose sidebar the style copies.
@@ -539,6 +621,7 @@ impl SidebarStyle {
             icons_only: false,
             recent_count: 10,
             cards: false,
+            groups: Default::default(),
         };
         match self {
             Self::Explorer => SidebarLook {
@@ -592,7 +675,7 @@ impl SidebarStyle {
 }
 
 /// A group of the sidebar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum SidebarSection {
     /// The folders opened last, newest first.
@@ -641,6 +724,21 @@ impl SidebarSection {
             Self::ThisPc => "this-pc",
             Self::Network => "network",
             Self::Tags => "tags",
+        }
+    }
+
+    /// The `config.toml` table with the group's own settings.
+    pub fn table(self) -> &'static str {
+        match self {
+            Self::Recent => "sidebar.groups.recent",
+            Self::QuickAccess => "sidebar.groups.quick-access",
+            Self::Favorites => "sidebar.groups.favorites",
+            Self::Bookmarks => "sidebar.groups.bookmarks",
+            Self::UserFolders => "sidebar.groups.user-folders",
+            Self::Drives => "sidebar.groups.drives",
+            Self::ThisPc => "sidebar.groups.this-pc",
+            Self::Network => "sidebar.groups.network",
+            Self::Tags => "sidebar.groups.tags",
         }
     }
 }
@@ -707,6 +805,31 @@ pub struct SidebarLook {
     pub recent_count: u32,
     /// See [`Sidebar::cards`].
     pub cards: bool,
+    /// See [`Sidebar::groups`].
+    pub groups: std::collections::BTreeMap<SidebarSection, SidebarGroup>,
+}
+
+impl SidebarLook {
+    /// The group's own settings, as set by hand.
+    pub fn group(&self, section: SidebarSection) -> SidebarGroup {
+        self.groups.get(&section).cloned().unwrap_or_default()
+    }
+
+    /// The sidebar as `section` draws it: its own settings over the rest.
+    pub fn of(&self, section: SidebarSection) -> SidebarLook {
+        let own = self.group(section);
+        SidebarLook {
+            // This PC is a tree in every style, so only its own key flattens it.
+            tree: own.tree.unwrap_or(self.tree || section == SidebarSection::ThisPc),
+            tree_lines: own.tree_lines.unwrap_or(self.tree_lines),
+            headers: own.headers.unwrap_or(self.headers),
+            drive_usage: own.drive_usage.unwrap_or(self.drive_usage),
+            drive_label: own.drive_label.unwrap_or(self.drive_label),
+            density: own.density.unwrap_or(self.density),
+            cards: own.cards.unwrap_or(self.cards),
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for SidebarLook {
@@ -731,6 +854,7 @@ impl Sidebar {
             icons_only: self.icons_only.unwrap_or(style.icons_only),
             recent_count: self.recent_count.unwrap_or(style.recent_count),
             cards: self.cards.unwrap_or(style.cards),
+            groups: self.groups.clone(),
         }
     }
 
@@ -1627,6 +1751,33 @@ fn read_explorer(table: &toml::Table, explorer: &mut Explorer, diagnostics: &mut
             ))),
         }
     }
+    if let Some(value) = table.get("save_in_prime_files") {
+        match value.as_bool() {
+            Some(flag) => explorer.save_in_prime_files = flag,
+            None => diagnostics.push(Diagnostic::warn(format!(
+                "invalid explorer.save_in_prime_files {value}; using {}",
+                explorer.save_in_prime_files
+            ))),
+        }
+    }
+    if let Some(value) = table.get("save_preview") {
+        match value.as_bool() {
+            Some(flag) => explorer.save_preview = flag,
+            None => diagnostics.push(Diagnostic::warn(format!(
+                "invalid explorer.save_preview {value}; using {}",
+                explorer.save_preview
+            ))),
+        }
+    }
+    if let Some(value) = table.get("open_in_prime_files") {
+        match value.as_bool() {
+            Some(flag) => explorer.open_in_prime_files = flag,
+            None => diagnostics.push(Diagnostic::warn(format!(
+                "invalid explorer.open_in_prime_files {value}; using {}",
+                explorer.open_in_prime_files
+            ))),
+        }
+    }
     if let Some(value) = table.get("reveal_from_other_apps") {
         match value.as_bool() {
             Some(flag) => explorer.reveal_from_other_apps = flag,
@@ -1661,6 +1812,9 @@ fn read_explorer(table: &toml::Table, explorer: &mut Explorer, diagnostics: &mut
             "synced_panes",
             "restore_tabs",
             "reveal_from_other_apps",
+            "save_in_prime_files",
+            "save_preview",
+            "open_in_prime_files",
             "background_tabs",
             "open_from_other_apps",
         ],
@@ -1793,6 +1947,7 @@ fn read_layout(table: &toml::Table, layout: &mut Layout, diagnostics: &mut Vec<D
 }
 
 fn read_sidebar(table: &toml::Table, sidebar: &mut Sidebar, diagnostics: &mut Vec<Diagnostic>) {
+    read_sidebar_groups(table, sidebar, diagnostics);
     // The enums' spellings are their serde names; a value that is not one
     // keeps the style's.
     fn read_enum<T: serde::de::DeserializeOwned>(
@@ -1873,9 +2028,70 @@ fn read_sidebar(table: &toml::Table, sidebar: &mut Sidebar, diagnostics: &mut Ve
             ))),
         }
     }
-    let mut known = vec!["style"];
+    let mut known = vec!["style", "groups"];
     known.extend(Sidebar::OVERRIDES);
     warn_unknown_keys(table, &known, "sidebar.", diagnostics);
+}
+
+fn read_sidebar_groups(table: &toml::Table, sidebar: &mut Sidebar, diagnostics: &mut Vec<Diagnostic>) {
+    let Some(value) = table.get("groups") else {
+        return;
+    };
+    let Some(groups) = value.as_table() else {
+        diagnostics.push(Diagnostic::warn("[sidebar.groups] is not a table; ignoring"));
+        return;
+    };
+    for (name, value) in groups {
+        let section = toml::Value::String(name.clone()).try_into::<SidebarSection>();
+        let (Ok(section), Some(keys)) = (section, value.as_table()) else {
+            diagnostics.push(Diagnostic::warn(format!("unknown sidebar group {name:?}; ignoring")));
+            continue;
+        };
+        // Key by key, so one bad value does not take the group's others down.
+        let mut accepted = toml::Table::new();
+        for (key, value) in keys {
+            let mut alone = toml::Table::new();
+            alone.insert(key.clone(), value.clone());
+            let in_range = !["limit", "frequent_limit"].contains(&key.as_str())
+                || value.as_integer().is_some_and(|limit| (1..=50).contains(&limit));
+            if in_range && toml::Value::Table(alone).try_into::<SidebarGroup>().is_ok() {
+                accepted.insert(key.clone(), value.clone());
+            } else {
+                diagnostics.push(Diagnostic::warn(format!(
+                    "invalid sidebar.groups.{name}.{key} {value}; using the sidebar's"
+                )));
+            }
+        }
+        warn_unknown_keys(
+            keys,
+            &[
+                "headers",
+                "cards",
+                "density",
+                "tree",
+                "tree_lines",
+                "drive_usage",
+                "drive_label",
+                "devices",
+                "limit",
+                "show",
+                "order",
+                "frequent_limit",
+                "parents",
+                "pins",
+                "counts",
+                "add_row",
+            ],
+            &format!("sidebar.groups.{name}."),
+            diagnostics,
+        );
+        match toml::Value::Table(accepted).try_into::<SidebarGroup>() {
+            Ok(group) => {
+                sidebar.groups.insert(section, group);
+            }
+            Err(error) => diagnostics.push(Diagnostic::warn(format!("invalid [sidebar.groups.{name}]: {error}"))),
+        }
+    }
 }
 
 fn read_keybindings(
@@ -2593,6 +2809,26 @@ mod tests {
         );
         // The unknown section, the bad density and the bad count.
         assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+    }
+
+    #[test]
+    fn a_group_keeps_its_own_settings_over_the_sidebars() {
+        for section in SidebarSection::ALL {
+            let (config, diagnostics) = Config::from_toml_str(&format!(
+                "[sidebar]\nheaders = false\n\n[{}]\nheaders = true\ndensity = \"compact\"\nlimit = 0\n",
+                section.table()
+            ));
+            let look = config.sidebar.look();
+            // Only the bad limit.
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert_eq!(look.group(section).limit, None);
+            assert!(look.of(section).headers);
+            assert_eq!(look.of(section).density, SidebarDensity::Compact);
+            for other in SidebarSection::ALL.into_iter().filter(|other| *other != section) {
+                assert!(!look.of(other).headers);
+                assert_eq!(look.of(other).density, look.density);
+            }
+        }
     }
 
     // Every style lists the tags; `layout.sidebar_tags` turns them off in

@@ -886,6 +886,7 @@ async fn synced_panes_mirror_navigation(cx: &mut TestAppContext) {
                 synced_panes: true,
                 restore_tabs: true,
                 reveal_from_other_apps: true,
+                save_in_prime_files: true,
                 background_tabs: true,
                 ..Default::default()
             };
@@ -926,6 +927,7 @@ async fn synced_navigation_clears_stale_search_state(cx: &mut TestAppContext) {
                 synced_panes: true,
                 restore_tabs: true,
                 reveal_from_other_apps: true,
+                save_in_prime_files: true,
                 background_tabs: true,
                 ..Default::default()
             };
@@ -1078,6 +1080,7 @@ async fn close_pane_keeps_subscriptions_aligned(cx: &mut TestAppContext) {
                 synced_panes: true,
                 restore_tabs: true,
                 reveal_from_other_apps: true,
+                save_in_prime_files: true,
                 background_tabs: true,
                 ..Default::default()
             };
@@ -3523,6 +3526,113 @@ fn drag_a_rectangle_over_the_preview(cx: &mut TestAppContext, zoom: f32) {
             );
         })
         .unwrap();
+}
+
+// Settings' preview is the sidebar itself: the pointer lights the group it is
+// over, and a click on one of its rows opens nothing.
+#[gpui::test]
+async fn the_sidebars_preview_lights_groups_and_opens_nothing(cx: &mut TestAppContext) {
+    use super::places::{Place, Places};
+    use prime_files_core::config::SidebarSection;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_string_lossy().into_owned();
+    cx.update(|cx| super::bookmarks::Bookmarks::install(None, cx));
+    let window = new_explorer(cx);
+    let pane = window.root(cx).unwrap();
+    let before = pane.update(cx, |pane, _| {
+        let place = Place { name: "Projetos".into(), path: Some(path.clone()), parsing_name: path, pinned: true };
+        pane.sidebar.set_places_for_test(Places {
+            quick_access: vec![place],
+            favorites: Vec::new(),
+            this_pc: None,
+            drives: Vec::new(),
+            devices: Vec::new(),
+            other: Vec::new(),
+            user_folders: Vec::new(),
+        });
+        pane.cwd.clone()
+    });
+    let shown = cx.add_window(|_, cx| {
+        let mut preview = crate::settings::preview::SidebarPreview::new(gpui::WeakEntity::new_invalid());
+        preview.follow(&pane, cx);
+        preview
+    });
+    let preview = shown.root(cx).unwrap();
+    let mut cx = gpui::VisualTestContext::from_window(shown.into(), cx);
+    cx.run_until_parked();
+    let over = gpui::point(gpui::px(40.0), gpui::px(20.0));
+    cx.simulate_mouse_move(over, None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    preview.read_with(&cx, |preview, _| assert_eq!(preview.hovered, Some(SidebarSection::QuickAccess)));
+    cx.simulate_click(over, gpui::Modifiers::default());
+    cx.run_until_parked();
+    pane.read_with(&cx, |pane, _| assert_eq!(pane.cwd, before));
+    cx.simulate_mouse_move(gpui::point(gpui::px(900.0), gpui::px(900.0)), None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    preview.read_with(&cx, |preview, _| assert_eq!(preview.hovered, None));
+}
+
+// The wheel button on the preview: an item opens in its own tab (a file
+// selected in its folder), and the rest of the panel opens what it shows.
+#[gpui::test]
+async fn the_middle_click_on_the_preview_opens_a_new_tab(cx: &mut TestAppContext) {
+    use super::types::PaneEvent;
+    use gpui::{point, px};
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("pasta");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("a.txt");
+    std::fs::write(&file, "x").unwrap();
+    let window = open_pane_at(cx, dir.path());
+    let listing = std::rc::Rc::new(super::preview_listing::read_folder(&folder, false).unwrap());
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pane = window.root(cx).unwrap();
+    cx.update({
+        let opened = opened.clone();
+        |cx| {
+            cx.subscribe(&pane, move |_, event: &PaneEvent, _| {
+                if let PaneEvent::OpenInNewTab { folder, select, .. } = event {
+                    opened.lock().unwrap().push((folder.clone(), select.clone()));
+                }
+            })
+            .detach()
+        }
+    });
+    window
+        .update(cx, |pane, _window, cx| {
+            pane.preview_visible = true;
+            pane.preview_path = Some(folder.to_string_lossy().to_string());
+            pane.preview_listing = Some(listing.clone());
+            cx.notify();
+        })
+        .unwrap();
+    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let (bounds, first) = window.read_with(&cx, |pane, _| pane.preview_listing_painted(0)).unwrap();
+    let (bounds, first) = (bounds.unwrap(), first.unwrap());
+    let none = gpui::Modifiers::default();
+    let on_item = point(first.origin.x + px(8.0), first.origin.y + first.size.height / 2.0);
+    let blank = point(bounds.right() - px(24.0), bounds.bottom() - px(24.0));
+    let folder = folder.to_string_lossy().into_owned();
+    let wait_for = |count: usize, cx: &mut gpui::VisualTestContext| {
+        // The panel asks the disk on a thread of its own.
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if opened.lock().unwrap().len() >= count {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    cx.simulate_mouse_down(on_item, gpui::MouseButton::Middle, none);
+    wait_for(1, &mut cx);
+    let item = (folder.clone(), Some(file.to_string_lossy().into_owned()));
+    assert_eq!(*opened.lock().unwrap(), vec![item.clone()]);
+    cx.simulate_mouse_down(blank, gpui::MouseButton::Middle, none);
+    wait_for(2, &mut cx);
+    assert_eq!(*opened.lock().unwrap(), vec![item, (folder, None)]);
 }
 
 #[gpui::test]

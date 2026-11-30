@@ -36,6 +36,9 @@ expression: parsed
             synced_panes: false,
             restore_tabs: true,
             reveal_from_other_apps: true,
+            save_in_prime_files: true,
+            save_preview: true,
+            open_in_prime_files: true,
             background_tabs: false,
             open_from_other_apps: NewTab,
         },
@@ -74,6 +77,7 @@ expression: parsed
             icons_only: None,
             recent_count: None,
             cards: None,
+            groups: {},
         },
         menu: Menu {
             quick: [

@@ -17,6 +17,8 @@ use super::view::preview::editor::PreviewEditor;
 /// State for the file explorer page: the current directory listing, navigation
 /// history, sorting and filtering, search, preview, and view layout.
 pub struct ExplorerPane {
+    /// In the window that answers a "Save as" of another program.
+    pub(crate) answers_save: bool,
     /// Absolute path of the currently displayed directory.
     pub cwd: String,
     /// Navigation history of visited directories for back/forward.
@@ -590,6 +592,7 @@ impl ExplorerPane {
         // So the first file menu already knows whether Filee is there.
         super::filee::look_soon();
         Self {
+            answers_save: false,
             cwd: std::env::current_dir()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| ".".into()),
@@ -1311,7 +1314,7 @@ impl ExplorerPane {
         let name_filter = super::filter::NameMatcher::new(&self.name_filter);
         // While a browser's Open dialog waits, the file type chosen for it
         // (`picking_bar`); folders always show, to get to the files.
-        let pick = crate::file_dialog::listing_patterns();
+        let pick = crate::file_dialog::listing_patterns().filter(|_| self.answers_dialog());
         let visible = self
             .entries
             .iter()

@@ -203,7 +203,7 @@ pub struct ExplorerPage {
     /// Whether navigation in one pane mirrors into the others (§3.2).
     synced_panes: bool,
     // `[explorer] background_tabs`: a tab opened from an item stays behind.
-    background_tabs: bool,
+    pub(crate) background_tabs: bool,
     /// `[explorer] open_from_other_apps`: where a folder sent by another
     /// program opens (`ipc.rs`).
     pub(crate) open_from_other_apps: prime_files_core::config::OpenFromOtherApps,
@@ -1832,6 +1832,13 @@ impl ExplorerPage {
     // The terminal open on a side of the panes, reaching the window's top.
     fn terminal_beside(&self) -> bool {
         self.terminal_open && self.terminal_side.is_column()
+    }
+}
+
+impl ExplorerPage {
+    /// The tab on screen, of the pane in use.
+    pub(crate) fn shown_pane(&self) -> Entity<ExplorerPane> {
+        self.group.active_pane().clone()
     }
 }
 

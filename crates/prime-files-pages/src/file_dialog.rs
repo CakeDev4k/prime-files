@@ -1,4 +1,5 @@
-//! Picking files for a browser's "Open" dialog from Prime Files.
+//! Picking files for a browser's "Open" dialog from Prime Files, and choosing
+//! where to save for any program's "Save as" (`save_dialog`).
 //!
 //! The dialog itself cannot be replaced: it runs inside the browser, and
 //! browsers refuse injected code. So Prime Files watches for one to come up (a
@@ -17,9 +18,12 @@
 //! back would leave the browser locked behind it.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{Context, WeakEntity, Window};
+
+use prime_files_core::telemetry::LogErr as _;
 
 use crate::root::RootView;
 
@@ -31,6 +35,10 @@ pub struct Dialog {
     pub title: String,
     /// The browser's executable name, for the banner.
     pub browser: String,
+    /// "Save as" rather than "Open".
+    pub save: bool,
+    /// Asks for a folder rather than a file.
+    pub folder: bool,
 }
 
 // The dialog being picked for. A global rather than a field of the root view:
@@ -43,6 +51,144 @@ impl Dialog {
     pub fn id(&self) -> isize {
         self.hwnd
     }
+}
+
+// Whether "Save as" dialogs are answered (`explorer.save_in_prime_files`).
+static SAVE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Turns answering "Save as" dialogs on or off.
+pub fn set_save_enabled(enabled: bool) {
+    SAVE_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+// Whether the "Open" of every program is answered, not only the browsers'
+// (`explorer.open_in_prime_files`).
+static OPEN_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Turns answering every program's "Open" dialogs on or off.
+pub fn set_open_enabled(enabled: bool) {
+    OPEN_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+// Whether the picture being saved is shown (`explorer.save_preview`).
+static PREVIEW_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Turns showing the picture being saved on or off.
+pub fn set_preview_enabled(enabled: bool) {
+    PREVIEW_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether the picture being saved is shown.
+pub fn preview_enabled() -> bool {
+    PREVIEW_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Whether the dialog being picked for is a "Save as".
+pub fn saving() -> bool {
+    picking().is_some_and(|dialog| dialog.save)
+}
+
+// A file chosen in a listing or a search while saving: its name goes to the
+// bar, which asks before replacing it, instead of to the dialog.
+static PROPOSED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Offers `path` as the file to save over.
+pub fn propose(path: String) {
+    if let Ok(mut proposed) = PROPOSED.lock() {
+        *proposed = Some(path);
+    }
+}
+
+/// What [`propose`] left, once.
+pub fn take_proposed() -> Option<String> {
+    PROPOSED.lock().ok().and_then(|mut proposed| proposed.take())
+}
+
+/// Saves as `name`, a whole path, through the dialog waiting. `replace`: the
+/// user agreed to replace the file there. The dialog comes back on screen
+/// when it asks for something else.
+pub fn save_as(name: String, replace: bool) -> bool {
+    let Some(dialog) = picking().filter(|dialog| dialog.save) else {
+        return false;
+    };
+    set_picking(None);
+    // Its question taking the foreground must not start the picking again.
+    release(dialog.hwnd);
+    // The program itself: the window under Prime Files may be another one.
+    let owner = crate::save_dialog::owner(dialog.hwnd);
+    std::thread::spawn(move || match crate::save_dialog::save(dialog.hwnd, &name, replace) {
+        crate::save_dialog::Outcome::Saved => {
+            if let Some(owner) = owner {
+                platform::bring_forward(owner);
+            }
+        }
+        crate::save_dialog::Outcome::NeedsUser => {
+            platform::show(dialog.hwnd);
+            crate::save_dialog::bring_prompt_back(dialog.hwnd);
+        }
+    });
+    true
+}
+
+// The window answering the dialog, for the hook to keep over its program.
+static SAVE_WINDOW: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Brings the window `hwnd` in front to answer `dialog`, and keeps it there.
+///
+/// The dialog goes on coming up after it is moved off the screen: it took
+/// the foreground back, which raises its program over everything, and the
+/// window was left behind the browser (29/11/2026). So the window stays over
+/// its program as the dialog itself would; `on_front` is the other half.
+pub(crate) fn keep_in_front(dialog: isize, hwnd: i64) {
+    SAVE_WINDOW.store(hwnd, Ordering::Relaxed);
+    platform::set_topmost(hwnd, true);
+    crate::quick_search::take_foreground(hwnd);
+    std::thread::spawn(move || {
+        for wait in [40, 60, 100, 200, 300, 500, 800] {
+            std::thread::sleep(Duration::from_millis(wait));
+            if picking().is_none_or(|current| current.hwnd != dialog) {
+                return;
+            }
+            on_front(platform::foreground());
+        }
+    });
+}
+
+// Called with every window that comes to the front. The dialog or the window
+// it blocks: the person is on that program, where the save window goes on
+// top. Any other: it must not cover what they went to.
+fn on_front(front: isize) {
+    let Some(dialog) = picking() else {
+        return;
+    };
+    let hwnd = SAVE_WINDOW.load(Ordering::Relaxed);
+    if hwnd == 0 || front == hwnd as isize || !platform::is_open(hwnd as isize) {
+        return;
+    }
+    if front == dialog.hwnd || Some(front) == crate::save_dialog::owner(dialog.hwnd) {
+        platform::set_topmost(hwnd, true);
+        crate::quick_search::take_foreground(hwnd);
+    } else if front != 0 {
+        platform::set_topmost(hwnd, false);
+        platform::put_behind(hwnd, front);
+    }
+}
+
+/// Cancels the dialog waiting, as its own Cancel does.
+pub fn dismiss() {
+    let Some(dialog) = picking() else {
+        return;
+    };
+    set_picking(None);
+    release(dialog.hwnd);
+    crate::save_dialog::dismiss(dialog.hwnd);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        if platform::is_open(dialog.hwnd) {
+            platform::show(dialog.hwnd);
+            crate::save_dialog::bring_prompt_back(dialog.hwnd);
+        }
+    });
 }
 
 /// The dialog being picked for, if any.
@@ -65,11 +211,24 @@ fn released(hwnd: isize) -> bool {
     RELEASED.lock().ok().is_some_and(|released| *released == Some(hwnd))
 }
 
-// Shows the dialog again, in front, and leaves it to the user.
-fn give_back(hwnd: isize) {
+// Windows reuses handles: one closed must not turn away a later dialog.
+fn forget_closed_release() {
+    if let Ok(mut released) = RELEASED.lock()
+        && released.is_some_and(|hwnd| !platform::is_open(hwnd))
+    {
+        *released = None;
+    }
+}
+
+fn release(hwnd: isize) {
     if let Ok(mut released) = RELEASED.lock() {
         *released = Some(hwnd);
     }
+}
+
+// Shows the dialog again, in front, and leaves it to the user.
+fn give_back(hwnd: isize) {
+    release(hwnd);
     platform::show(hwnd);
 }
 
@@ -77,27 +236,65 @@ fn give_back(hwnd: isize) {
 /// Returns `false` when it could not: the dialog is gone, or it did not take
 /// the file, in which case it is back on screen for the user.
 pub fn deliver(paths: &[String]) -> bool {
-    let Some(dialog) = picking() else {
+    // A "Save as" is answered by `save_as` alone, which asks before replacing.
+    let Some(dialog) = picking().filter(|dialog| !dialog.save) else {
         return false;
     };
     set_picking(None);
-    if paths.is_empty() || !platform::fill_and_open(dialog.hwnd, paths) {
+    let folder = dialog.folder.then(|| paths.first().and_then(|path| folder_for(path))).flatten();
+    let paths = match &folder {
+        Some(folder) => std::slice::from_ref(folder),
+        None if dialog.folder => &[],
+        None => paths,
+    };
+    if paths.is_empty() || !platform::can_fill(dialog.hwnd) {
         if platform::is_open(dialog.hwnd) {
             give_back(dialog.hwnd);
         }
         return false;
     }
-    // Open closes the dialog. One still there a moment later is showing
-    // something (a file it refuses, a question): it needs the user, so it
-    // comes back.
+    // Its question taking the foreground must not start the picking again.
+    release(dialog.hwnd);
     let hwnd = dialog.hwnd;
+    let owner = crate::save_dialog::owner(hwnd);
+    let paths = paths.to_vec();
+    // Off this thread: a dialog that answers with a question (a file it
+    // refuses) does not return from Open until that is closed.
+    std::thread::spawn(move || platform::fill_and_open(hwnd, &paths));
+    // Open closes the dialog. One still there a moment later is showing
+    // something: it needs the user, so it comes back.
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1200));
-        if platform::is_open(hwnd) {
-            give_back(hwnd);
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(30));
+            if !platform::is_open(hwnd) {
+                if let Some(owner) = owner {
+                    platform::bring_forward(owner);
+                }
+                return;
+            }
         }
+        give_back(hwnd);
+        crate::save_dialog::bring_prompt_back(hwnd);
     });
     true
+}
+
+// The folder a dialog that asks for one gets for `path`: a file found by a
+// search stands for the folder it is in.
+fn folder_for(path: &str) -> Option<String> {
+    let path = std::path::Path::new(path);
+    let folder = if path.is_dir() { path } else { path.parent()? };
+    Some(folder.to_string_lossy().into_owned())
+}
+
+/// Whether the dialog being picked for asks for a folder.
+pub fn choosing_folder() -> bool {
+    picking().is_some_and(|dialog| dialog.folder)
+}
+
+#[cfg(test)]
+pub(crate) fn fill_for_tests(hwnd: isize, paths: &[String]) -> bool {
+    platform::can_fill(hwnd) && platform::fill_and_open(hwnd, paths)
 }
 
 /// Stops picking and gives the dialog back to the user, untouched.
@@ -310,47 +507,63 @@ pub fn watch(_window: &mut Window, cx: &mut Context<RootView>) {
                 // Either a dialog came up, or it is time to check that the one
                 // being picked for still exists: the user may have chosen in the
                 // dialog itself, or cancelled it.
-                let arrived = next_dialog_or_tick(&receiver, cx).await;
+                forget_closed_release();
+                let mut arrived = next_dialog_or_tick(&receiver, cx).await;
+                // The hook misses a dialog that was up before Prime Files, or
+                // whose program took its time to fill it in.
+                if arrived.is_none() && picking().is_none() {
+                    arrived = cx.background_executor().spawn(async { platform::dialog_in_front() }).await;
+                }
                 let changed = match arrived {
                     // One the user was given back stays theirs.
                     Some(dialog) if released(dialog.hwnd) => false,
+                    // Already picking for another program: the second keeps
+                    // its dialog, as only one can be off the screen.
+                    Some(_) if picking().is_some_and(|current| platform::is_open(current.hwnd)) => false,
+                    // With nowhere to pick in, the dialog must not blink away.
+                    Some(_) if crate::windows::with_target(cx, |_, _, _| ()).is_none() => false,
                     Some(dialog) => {
                         forget_explorer_visits();
                         set_picking(Some(dialog.clone()));
                         keep_hidden(dialog.hwnd);
-                        true
+                        // A program run as administrator does not let its
+                        // windows be moved, nor answered: it keeps its own.
+                        let parked = platform::is_parked(dialog.hwnd);
+                        if !parked {
+                            set_picking(None);
+                        }
+                        parked
                     }
                     None => match picking() {
                         Some(dialog) if !platform::is_open(dialog.hwnd) => {
                             set_picking(None);
                             true
                         }
-                        // No explorer window left to pick in: the dialog
-                        // would stay hidden for good.
-                        Some(_) if crate::windows::with_target(cx, |_, _, _| ()).is_none() => {
-                            cancel();
+                        Some(dialog) => {
+                            let open = cx.update(|cx| crate::windows::with_save_window(cx, |_, _, _| ()).is_some());
+                            if !matches!(open, Ok(true)) {
+                                // Its X, as that of the Windows dialog.
+                                dismiss();
+                            } else if !platform::is_parked(dialog.hwnd) {
+                                platform::hide(dialog.hwnd);
+                            }
                             false
                         }
-                        // Put back on screen by the browser or the dialog itself.
-                        Some(dialog) if !platform::is_parked(dialog.hwnd) => {
-                            platform::hide(dialog.hwnd);
-                            false
-                        }
-                        _ => false,
+                        None => false,
                     },
                 };
-                // In the window used last (`crate::windows`).
-                if changed
-                    && crate::windows::with_target(cx, |root, window, cx| {
-                        root.show_explorer(cx);
-                        if picking().is_some() {
-                            window.activate_window();
+                match picking() {
+                    Some(dialog) if changed => {
+                        let opened = cx.update(|cx| crate::windows::open_save_window(&dialog, cx));
+                        if !matches!(opened, Ok(Ok(()))) {
+                            tracing::warn!("the window for the dialog did not open: {opened:?}");
+                            cancel();
                         }
-                        cx.notify();
-                    })
-                    .is_none()
-                {
-                    tracing::debug!("no explorer window to pick in");
+                    }
+                    Some(_) => {}
+                    None => {
+                        cx.update(crate::windows::close_save_window).log_err();
+                    }
                 }
             }
         },
@@ -495,6 +708,7 @@ mod platform {
         _thread: u32,
         _time: u32,
     ) {
+        super::on_front(hwnd.0 as isize);
         if class_of(hwnd) == "CabinetWClass" {
             super::note_explorer(hwnd.0 as isize);
             return;
@@ -503,6 +717,24 @@ mod platform {
             && let Some(sender) = SENDER.get()
         {
             sender.try_send(dialog).ok();
+        } else if class_of(hwnd) == "#32770" {
+            let hwnd = hwnd.0 as isize;
+            // The dialog's controls come after it takes the foreground. Off
+            // this thread, which every foreground change of the system uses.
+            std::thread::spawn(move || {
+                for _ in 0..80 {
+                    if !is_open(hwnd) {
+                        return;
+                    }
+                    if let Some(dialog) = any_dialog(hwnd) {
+                        if let Some(sender) = SENDER.get() {
+                            sender.try_send(dialog).ok();
+                        }
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            });
         }
     }
 
@@ -644,16 +876,56 @@ mod platform {
             return None;
         }
         unsafe { GetDlgItem(Some(hwnd), FILE_NAME_COMBO) }.ok()?;
-        let browser = process_name(hwnd)?;
-        if !BROWSERS.contains(&browser.as_str()) && !extra_apps().contains(&browser) {
+        let dialog = describe(hwnd, false)?;
+        (BROWSERS.contains(&dialog.browser.as_str()) || extra_apps().contains(&dialog.browser)).then_some(dialog)
+    }
+
+    // The dialog `hwnd` is, when it is one the settings answer.
+    fn any_dialog(hwnd: isize) -> Option<Dialog> {
+        use crate::save_dialog::{is_folder_dialog, is_open_dialog, is_save_dialog};
+        let window = HWND(hwnd as *mut _);
+        if class_of(window) != "#32770" {
             return None;
         }
+        if let Some(dialog) = browser_file_dialog(window) {
+            return Some(dialog);
+        }
+        if super::SAVE_ENABLED.load(super::Ordering::Relaxed) && is_save_dialog(hwnd) {
+            return describe(window, true);
+        }
+        if !super::OPEN_ENABLED.load(super::Ordering::Relaxed) {
+            return None;
+        }
+        if is_open_dialog(hwnd) {
+            return describe(window, false);
+        }
+        if is_folder_dialog(hwnd) {
+            return describe(window, false).map(|dialog| Dialog { folder: true, ..dialog });
+        }
+        None
+    }
+
+    /// The dialog on the screen's front window, of another program.
+    pub fn dialog_in_front() -> Option<Dialog> {
+        let hwnd = HWND(foreground() as *mut _);
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if hwnd.is_invalid() || pid == std::process::id() {
+            return None;
+        }
+        any_dialog(hwnd.0 as isize)
+    }
+
+    fn describe(hwnd: HWND, save: bool) -> Option<Dialog> {
+        let browser = process_name(hwnd)?;
         let mut title = [0u16; 256];
         let length = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
         Some(Dialog {
             hwnd: hwnd.0 as isize,
             title: String::from_utf16_lossy(&title[..length]),
             browser,
+            save,
+            folder: false,
         })
     }
 
@@ -676,6 +948,43 @@ mod platform {
         let path = String::from_utf16_lossy(&path[..length as usize]);
         let name = std::path::Path::new(&path).file_name()?.to_string_lossy().to_lowercase();
         Some(name)
+    }
+
+    pub fn foreground() -> isize {
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
+    }
+
+    fn place_after(hwnd: i64, after: HWND) {
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd as *mut _),
+                Some(after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_ASYNCWINDOWPOS,
+            )
+        }
+        .ok();
+    }
+
+    pub fn set_topmost(hwnd: i64, topmost: bool) {
+        use windows::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, HWND_TOPMOST};
+        place_after(hwnd, if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST });
+    }
+
+    pub fn put_behind(hwnd: i64, front: isize) {
+        // After a topmost window (the taskbar, the Alt+Tab list) it would
+        // become topmost itself.
+        use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW, WS_EX_TOPMOST};
+        let front = HWND(front as *mut _);
+        if unsafe { GetWindowLongW(front, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 {
+            place_after(hwnd, front);
+        }
     }
 
     pub fn is_open(hwnd: isize) -> bool {
@@ -745,10 +1054,18 @@ mod platform {
         bring_forward(hwnd);
     }
 
+    pub fn can_fill(hwnd: isize) -> bool {
+        is_open(hwnd)
+            && (crate::save_dialog::is_browse_dialog(hwnd) || file_name_edit(HWND(hwnd as *mut _)).is_some())
+    }
+
     pub fn fill_and_open(hwnd: isize, paths: &[String]) -> bool {
         let dialog = HWND(hwnd as *mut _);
         if !is_open(hwnd) {
             return false;
+        }
+        if crate::save_dialog::is_browse_dialog(hwnd) {
+            return paths.first().is_some_and(|folder| crate::save_dialog::browse_to(hwnd, folder));
         }
         let Some(edit) = file_name_edit(dialog) else {
             return false;
@@ -776,6 +1093,24 @@ mod platform {
         };
         set_text(edit, &text);
         press_open(dialog);
+        // A folder picker takes the first press as going into the folder, and
+        // only the next as choosing it: that one waits until it is there, or
+        // it would choose the folder it came from. Its address bar names
+        // drives and the like by their name, which cannot be compared. Over
+        // within the time `deliver` gives it, after which it is the user's.
+        if crate::save_dialog::is_folder_dialog(hwnd) {
+            let wanted = std::fs::canonicalize(&text).ok();
+            for _ in 0..4 {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                if !is_open(hwnd) {
+                    break;
+                }
+                let there = crate::save_dialog::folder_of(hwnd).map(std::fs::canonicalize);
+                if there.is_none_or(|there| there.ok() == wanted) {
+                    press_open(dialog);
+                }
+            }
+        }
         true
     }
 
@@ -828,6 +1163,14 @@ mod platform {
     pub fn start_hook(_sender: async_channel::Sender<Dialog>) -> bool {
         false
     }
+    pub fn foreground() -> isize {
+        0
+    }
+    pub fn dialog_in_front() -> Option<Dialog> {
+        None
+    }
+    pub fn set_topmost(_hwnd: i64, _topmost: bool) {}
+    pub fn put_behind(_hwnd: i64, _front: isize) {}
     pub fn is_open(_hwnd: isize) -> bool {
         false
     }
@@ -846,6 +1189,9 @@ mod platform {
         true
     }
     pub fn show(_hwnd: isize) {}
+    pub fn can_fill(_hwnd: isize) -> bool {
+        false
+    }
     pub fn fill_and_open(_hwnd: isize, _paths: &[String]) -> bool {
         false
     }

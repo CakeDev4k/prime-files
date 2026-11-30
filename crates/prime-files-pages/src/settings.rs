@@ -330,6 +330,10 @@ pub struct SettingsPage {
     // The sidebar's width, which its right edge drags, and the drag under
     // way: where it started and the width then.
     nav_width: f32,
+    // The sidebar as it is, beside the options that change it.
+    sidebar_preview: Entity<preview::SidebarPreview>,
+    // The sidebar group whose own options are open under its row.
+    open_group: Option<config::SidebarSection>,
     nav_drag: Option<(f32, f32)>,
     // The column's scroll. Its children are the status line, then the blocks
     // of every section in `SettingsSection::ALL` order (heading, group
@@ -394,6 +398,10 @@ impl SettingsPage {
         cx.observe(&updater, |_page, _updater, cx| cx.notify()).detach();
         // The search section shows the index's count while it is walked.
         cx.observe_global::<crate::explorer::everything::Everything>(|_page, cx| cx.notify()).detach();
+        let settings = cx.entity().downgrade();
+        let sidebar_preview = cx.new(|_| preview::SidebarPreview::new(settings));
+        // The list of groups marks the one under the pointer in the preview.
+        cx.observe(&sidebar_preview, |_page, _preview, cx| cx.notify()).detach();
         let mut page = Self {
             section: SettingsSection::General,
             config: Config::default(),
@@ -421,10 +429,17 @@ impl SettingsPage {
             recording_quick: false,
             nav_width: load_nav_width(),
             nav_drag: None,
+            open_group: None,
+            sidebar_preview,
         };
         page.refresh_default_explorer(cx);
         page.refresh_listary(cx);
         page
+    }
+
+    /// The preview of the sidebar draws the one of `pane`.
+    pub(crate) fn follow_pane(&mut self, pane: &Entity<crate::explorer::ExplorerPane>, cx: &mut Context<Self>) {
+        self.sidebar_preview.update(cx, |preview, cx| preview.follow(pane, cx));
     }
 
     // Asks the registry, off the UI thread: each question is a `reg.exe` run.
@@ -607,6 +622,11 @@ impl SettingsPage {
                     config::set_value(&path, "sidebar", "style", &format!("\"{}\"", style.as_str()))?;
                     for key in config::Sidebar::OVERRIDES {
                         config::remove_value(&path, "sidebar", key)?;
+                    }
+                    for section in config::SidebarSection::ALL {
+                        for key in config::SidebarGroup::OVERRIDES {
+                            config::remove_value(&path, section.table(), key)?;
+                        }
                     }
                     Ok(())
                 });
@@ -1186,7 +1206,7 @@ impl SettingsPage {
                 .more(t!("Explorador: Acesso rápido e Este Computador em árvore. File Pilot: recentes, marcadores, discos com o uso e suas pastas. One Commander: discos, grupos de marcadores e as pastas visitadas. Finder: suas pastas, marcadores, discos e tags. Clássico: marcadores sobre uma árvore com linhas, como no Directory Opus. Só ícones: uma faixa estreita.")),
                 Row::hint(
                     t!("Grupos"),
-                    t!("O que a barra lista, de cima para baixo. Arraste para mudar a ordem, aqui ou na prévia."),
+                    t!("O que a barra lista, de cima para baixo. Arraste para mudar a ordem; a engrenagem muda só aquele grupo."),
                     self.sections_editor(&look.sections, cx),
                 )
                 .wide()
@@ -1303,25 +1323,9 @@ impl SettingsPage {
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
+                .when(sidebar_is_band(), |this| this.w(px(self.column_width)))
                 .child(div().text_xs().text_color(rgb(theme::muted())).child(t!("Prévia")))
-                .child(preview::sidebar_preview_with(&look, self.config.layout.sidebar_tags, &mut |section, group| {
-                    // Each group of the preview is carried by itself to
-                    // another's place, as in the list beside it.
-                    let order = look.sections.clone();
-                    let name = section_name(section);
-                    group
-                        .id(ElementId::NamedInteger("preview-section".into(), section as u64))
-                        .cursor(gpui::CursorStyle::OpenHand)
-                        .tooltip(|window, cx| {
-                            gpui_component::tooltip::Tooltip::new(t!("Arraste para mudar a ordem")).build(window, cx)
-                        })
-                        .on_drag(SectionDrag { section, name }, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                        .drag_over::<SectionDrag>(|style, _, _, _| style.bg(rgb(theme::accent_subtle())))
-                        .on_drop(cx.listener(move |page, drag: &SectionDrag, _, cx| {
-                            page.pick(sections_pick(&moved_section(&order, drag.section, section)), cx);
-                        }))
-                        .into_any_element()
-                })),
+                .child(self.sidebar_preview.clone()),
         )
     }
 
@@ -1372,16 +1376,25 @@ impl SettingsPage {
                 .child(name)
         };
 
-        let on_rows = order.iter().enumerate().map(|(position, &section)| {
+        let look = self.config.sidebar.look();
+        let hovered = self.sidebar_preview.read(cx).hovered;
+        let on_rows: Vec<AnyElement> = order.iter().enumerate().map(|(position, &section)| {
+            let open = self.open_group == Some(section);
+            let customized = look.group(section) != Default::default();
+            let options = open.then(|| self.section_options(section, cx));
             let name = section_name(section);
             let drop_order = order.to_vec();
             let remove_order: Vec<SidebarSection> = order.iter().copied().filter(|kept| *kept != section).collect();
-            row_base("sidebar-section-on", section)
+            let row = row_base("sidebar-section-on", section)
                 .bg(rgb(theme::bg_secondary()))
                 .border_1()
                 .border_color(rgb(theme::border()))
                 .cursor(gpui::CursorStyle::OpenHand)
                 .hover(|style| style.border_color(rgb(theme::gray_500())))
+                // Pointed at, here or in the preview: both show which it is.
+                .when(hovered == Some(section), |this| {
+                    this.bg(rgb(theme::accent_subtle())).border_color(rgb(theme::accent()))
+                })
                 .on_drag(SectionDrag { section, name }, |drag, _, _, cx| cx.new(|_| drag.clone()))
                 // The line over the row says where the group lands.
                 .drag_over::<SectionDrag>(|style, _, _, _| style.border_color(rgb(theme::accent())).bg(rgb(theme::accent_subtle())))
@@ -1404,10 +1417,31 @@ impl SettingsPage {
                 )
                 .child(name_text(name, theme::fg()))
                 .child(
+                    icon_button("sidebar-section-options", section, "icons/settings.svg", t!("Configurar grupo"))
+                        .when(open, |this| this.bg(rgb(theme::bg_hover())).text_color(rgb(theme::fg())))
+                        // Accented while the group has settings of its own.
+                        .when(customized, |this| this.text_color(rgb(theme::accent())))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.open_group = if open { None } else { Some(section) };
+                            cx.notify();
+                        })),
+                )
+                .child(
                     icon_button("sidebar-section-remove", section, "icons/minus.svg", t!("Tirar da barra"))
                         .on_click(cx.listener(move |page, _, _, cx| page.pick(sections_pick(&remove_order), cx))),
-                )
-        });
+                );
+            div()
+                .id(ElementId::NamedInteger("sidebar-section-whole".into(), section as u64))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .on_hover(cx.listener(move |page, over: &bool, _, cx| {
+                    page.sidebar_preview.update(cx, |preview, cx| preview.hover(section, *over, cx));
+                }))
+                .child(row)
+                .children(options)
+                .into_any_element()
+        }).collect();
         let off_rows = off.iter().map(|&section| {
             let name = section_name(section);
             let mut added = order.to_vec();
@@ -1441,6 +1475,143 @@ impl SettingsPage {
                 )
                 .children(off_rows)
             })
+    }
+
+    // A group's own options, under its row: each left as the sidebar's or
+    // set for this group alone. Only those the group has a use for.
+    fn section_options(&self, section: config::SidebarSection, cx: &mut Context<Self>) -> Div {
+        use config::{DriveLabel, DriveUsage, QuickOrder, QuickShow, SidebarDensity, SidebarSection};
+        let look = self.config.sidebar.look();
+        let own = look.group(section);
+        let table = section.table();
+        let follow = t!("Como a barra");
+        let shown = t!("Ligado");
+        let toggle = |value: Option<bool>| {
+            vec![(t!("Ligado"), value == Some(true), "true"), (t!("Desligado"), value == Some(false), "false")]
+        };
+        // For what shows unless turned off: "Ligado" is the key left out.
+        let hide = |value: Option<bool>| vec![(t!("Desligado"), value == Some(false), "false")];
+
+        // (label, the choice that leaves the key out, the others, key)
+        type Line = (&'static str, &'static str, Vec<(&'static str, bool, &'static str)>, &'static str);
+        let mut lines: Vec<Line> = Vec::new();
+        match section {
+            SidebarSection::QuickAccess | SidebarSection::Favorites | SidebarSection::UserFolders => {
+                let limits = vec![
+                    ("5", own.limit == Some(5), "5"),
+                    ("10", own.limit == Some(10), "10"),
+                    ("20", own.limit == Some(20), "20"),
+                ];
+                lines.push((t!("Máximo de itens"), t!("Todos"), limits, "limit"));
+                if section == SidebarSection::QuickAccess {
+                    let show = vec![
+                        (t!("Só fixados"), own.show == Some(QuickShow::Pinned), "\"pinned\""),
+                        (t!("Só frequentes"), own.show == Some(QuickShow::Frequent), "\"frequent\""),
+                    ];
+                    lines.insert(0, (t!("O que mostrar"), t!("Tudo"), show, "show"));
+                    let order = vec![
+                        (t!("Frequentes primeiro"), own.order == Some(QuickOrder::FrequentFirst), "\"frequent-first\""),
+                        (t!("Nome"), own.order == Some(QuickOrder::Name), "\"name\""),
+                    ];
+                    lines.insert(1, (t!("Ordem"), "Windows", order, "order"));
+                    if own.show != Some(QuickShow::Pinned) {
+                        let frequent = vec![
+                            ("3", own.frequent_limit == Some(3), "3"),
+                            ("5", own.frequent_limit == Some(5), "5"),
+                            ("10", own.frequent_limit == Some(10), "10"),
+                        ];
+                        lines.push((t!("Máximo de frequentes"), t!("Todos"), frequent, "frequent_limit"));
+                    }
+                    let on = |value: Option<bool>| vec![(t!("Ligado"), value == Some(true), "true")];
+                    lines.push((t!("Abrir em árvore"), t!("Desligado"), on(own.tree), "tree"));
+                    lines.push((t!("Mostrar em que pasta está"), t!("Desligado"), on(own.parents), "parents"));
+                    lines.push((t!("Ícone de fixado"), shown, hide(own.pins), "pins"));
+                }
+            }
+            SidebarSection::Tags => lines.push((t!("Número de itens"), shown, hide(own.counts), "counts")),
+            SidebarSection::Bookmarks => lines.push((t!("Novo grupo"), shown, hide(own.add_row), "add_row")),
+            SidebarSection::Network => {
+                lines.push((t!("Adicionar local de rede"), shown, hide(own.add_row), "add_row"))
+            }
+            SidebarSection::Drives | SidebarSection::ThisPc => {
+                // This PC is a tree whatever the sidebar's own switch says.
+                lines.push(if section == SidebarSection::ThisPc {
+                    (t!("Discos em árvore"), shown, hide(own.tree), "tree")
+                } else {
+                    (t!("Discos em árvore"), follow, toggle(own.tree), "tree")
+                });
+                lines.push((t!("Linhas da árvore"), follow, toggle(own.tree_lines), "tree_lines"));
+                let usage = vec![
+                    (t!("Nenhum"), own.drive_usage == Some(DriveUsage::None), "\"none\""),
+                    (t!("Ao lado"), own.drive_usage == Some(DriveUsage::Beside), "\"beside\""),
+                    (t!("Embaixo"), own.drive_usage == Some(DriveUsage::Below), "\"below\""),
+                ];
+                lines.push((t!("Uso dos discos"), follow, usage, "drive_usage"));
+                let labels = vec![
+                    (t!("Disco (C:)"), own.drive_label == Some(DriveLabel::Name), "\"name\""),
+                    (t!("C: Disco"), own.drive_label == Some(DriveLabel::LetterFirst), "\"letter-first\""),
+                    ("C:", own.drive_label == Some(DriveLabel::Letter), "\"letter\""),
+                ];
+                lines.push((t!("Nome dos discos"), follow, labels, "drive_label"));
+                lines.push((t!("Celulares e câmeras"), shown, hide(own.devices), "devices"));
+            }
+            SidebarSection::Recent => {}
+        }
+        // This PC is its own title.
+        if section != SidebarSection::ThisPc {
+            lines.push((t!("Título do grupo"), follow, toggle(own.headers), "headers"));
+        }
+        lines.push((t!("Grupo em cartão"), follow, toggle(own.cards), "cards"));
+        let heights = vec![
+            (t!("Compacta"), own.density == Some(SidebarDensity::Compact), "\"compact\""),
+            (t!("Normal"), own.density == Some(SidebarDensity::Normal), "\"normal\""),
+            (t!("Confortável"), own.density == Some(SidebarDensity::Comfortable), "\"comfortable\""),
+        ];
+        lines.push((t!("Altura das linhas"), follow, heights, "density"));
+
+        let mut drawn: Vec<(&'static str, Div)> = Vec::new();
+        if section == SidebarSection::Recent {
+            let options: Vec<_> = [("5", 5), ("10", 10), ("20", 20), ("50", 50)]
+                .into_iter()
+                .map(|(name, count)| (name, look.recent_count == count, name))
+                .collect();
+            let chips = self.config_choice("group-recent-count", &options, ("sidebar", "recent_count"), cx);
+            drawn.push((t!("Máximo de itens"), chips));
+        }
+        for (label, unset, options, key) in lines {
+            // A value set by hand in the file, off every chip, is still set.
+            let set = options.iter().any(|option| option.1) || (key == "limit" && own.limit.is_some())
+                || (key == "frequent_limit" && own.frequent_limit.is_some());
+            let mut picks = vec![(unset, !set, Pick::Unset(table, key))];
+            picks.extend(
+                options
+                    .into_iter()
+                    .map(|(name, chosen, value)| (name, chosen, Pick::Config(table, key, SharedString::from(value)))),
+            );
+            // `true` by hand where only `false` is a choice reads as shown.
+            drawn.push((label, self.chips(key, &picks, false, cx)));
+        }
+        div()
+            .w_full()
+            .px(px(12.0))
+            .py(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgb(theme::border()))
+            .children(drawn.into_iter().map(|(label, chips)| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_x(px(12.0))
+                    .gap_y(px(4.0))
+                    .child(div().flex_shrink_0().text_sm().text_color(rgb(theme::fg_secondary())).child(label))
+                    .child(div().flex_shrink_0().child(chips))
+            }))
     }
 
     // Which side of the window a panel docks to. The same choice a bubble of
@@ -2267,6 +2438,35 @@ impl SettingsPage {
                 )
                 .more(t!("Premiere (Revelar no Explorador), Chrome, Edge e Firefox (Mostrar na pasta, depois de baixar) e o menu Iniciar (Abrir local do arquivo) abrem a pasta no Prime Files, com o arquivo selecionado e piscando em destaque."))
                 .reset(("explorer", "reveal_from_other_apps"), reveal, "true"),
+                Row::hint(
+                    t!("Salvar como no Prime Files"),
+                    t!("A janela de salvar dos outros programas vira uma tela do Prime Files."),
+                    self.switch(
+                        "save-in-prime-files",
+                        self.config.explorer.save_in_prime_files,
+                        ("explorer", "save_in_prime_files"),
+                        cx,
+                    ),
+                )
+                .reset(("explorer", "save_in_prime_files"), self.config.explorer.save_in_prime_files, "true"),
+                Row::hint(
+                    t!("Prévia ao salvar imagens"),
+                    t!("A tela de salvar mostra a imagem que está sendo salva."),
+                    self.switch("save-preview", self.config.explorer.save_preview, ("explorer", "save_preview"), cx),
+                )
+                .reset(("explorer", "save_preview"), self.config.explorer.save_preview, "true")
+                .more(t!("Do navegador vem a própria imagem, quando ela está no cache ou já está sendo baixada. De outros programas, a janela deles. Nada sai deste computador.")),
+                Row::hint(
+                    t!("Abrir arquivos no Prime Files"),
+                    t!("A janela de abrir ou importar dos outros programas vira uma tela do Prime Files."),
+                    self.switch(
+                        "open-in-prime-files",
+                        self.config.explorer.open_in_prime_files,
+                        ("explorer", "open_in_prime_files"),
+                        cx,
+                    ),
+                )
+                .reset(("explorer", "open_in_prime_files"), self.config.explorer.open_in_prime_files, "true"),
                 Row::hint(
                     t!("Iniciar com o Windows"),
                     t!("Fica pronto, minimizado, desde a entrada no Windows."),
@@ -3095,7 +3295,7 @@ impl SettingsPage {
                 let aside = div().flex_shrink_0().flex().justify_center().child(aside);
                 // Beside the rows only with room for the six styles in a
                 // row next to it; else above them.
-                let body = if stacked || self.column_width < 900.0 {
+                let body = if stacked || self.column_width < 900.0 || sidebar_is_band() {
                     div().flex().flex_col().gap(px(12.0)).child(aside).child(card)
                 } else {
                     div().flex().items_start().gap(px(16.0)).child(card).child(aside)
@@ -3281,6 +3481,12 @@ impl Render for SectionDrag {
             .text_color(rgb(theme::fg()))
             .child(self.name)
     }
+}
+
+// Docked above or below the listing: its preview needs the column's width.
+fn sidebar_is_band() -> bool {
+    use crate::explorer::view::panels;
+    !panels::side(panels::Panel::Sidebar).is_column()
 }
 
 fn section_name(section: prime_files_core::config::SidebarSection) -> &'static str {

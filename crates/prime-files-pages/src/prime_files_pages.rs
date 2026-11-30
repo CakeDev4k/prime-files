@@ -13,6 +13,10 @@ pub mod git;
 /// Picking files for a browser's "Open" dialog from Prime Files.
 pub mod file_dialog;
 pub mod picking_bar;
+/// The "Save as" dialog of other programs, read and answered.
+pub mod save_dialog;
+/// The picture another program is about to save.
+pub mod save_preview;
 pub mod quick_keys;
 pub mod quick_search;
 /// The local channel other programs (a second `prime-files.exe`, the Listary

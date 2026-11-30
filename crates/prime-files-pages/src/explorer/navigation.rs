@@ -556,7 +556,7 @@ impl ExplorerPane {
             self.explain_recycle_bin_item(&item.path, cx);
         } else if item.kind == "dir" {
             self.change_dir(item.path, window, cx);
-        } else if crate::file_dialog::picking().is_some() {
+        } else if self.answers_dialog() {
             // A browser is waiting on its Open dialog: the file goes there. The
             // whole selection goes when the activated file is part of it, so
             // several files can be sent at once; folders in it are skipped.
@@ -578,6 +578,12 @@ impl ExplorerPane {
         }
     }
 
+    /// Whether a file chosen here goes to the dialog of another program: the
+    /// dialog has a window of its own, and the others go on as usual.
+    pub(crate) fn answers_dialog(&self) -> bool {
+        crate::file_dialog::picking().is_some() && self.answers_save
+    }
+
     /// The selected files, in listing order, folders left out: what a
     /// browser's Open dialog would get.
     pub(crate) fn picked_files(&self) -> Vec<String> {
@@ -589,12 +595,37 @@ impl ExplorerPane {
             .collect()
     }
 
+    /// The selected folders, in listing order: what a dialog that asks for a
+    /// folder would get.
+    pub(crate) fn picked_folders(&self) -> Vec<String> {
+        let selected = self.selected_paths();
+        self.filtered_entries
+            .iter()
+            .filter(|entry| entry.kind == "dir" && selected.contains(&entry.path))
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    /// Hands `folder` to the dialog waiting for one.
+    pub(crate) fn send_folder_to_dialog(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::file_dialog::deliver(&[folder]) {
+            window.remove_window();
+        }
+        cx.notify();
+    }
+
     /// Hands `paths` to the browser dialog waiting on Prime Files. Sent, Prime Files
     /// steps aside, back to the browser the files went to, as the Windows
     /// dialog closing does (the owner, 07/11/2026).
     pub(crate) fn send_to_dialog(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::file_dialog::deliver(&paths) {
-            window.minimize_window();
+        if crate::file_dialog::choosing_folder() {
+            self.set_status(StatusLevel::Info, prime_files_core::t!("Escolha uma pasta, não um arquivo."));
+        } else if crate::file_dialog::saving() {
+            if let Some(path) = paths.into_iter().next() {
+                crate::file_dialog::propose(path);
+            }
+        } else if crate::file_dialog::deliver(&paths) {
+            window.remove_window();
         } else {
             self.set_status(
                 StatusLevel::Warning,

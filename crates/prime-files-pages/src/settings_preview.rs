@@ -19,6 +19,7 @@ use gpui::{
 };
 use gpui_component::Icon;
 use prime_files_core::config::{Compact, DockSide};
+use prime_files_core::telemetry::LogErr;
 use prime_files_core::{t, tf};
 use prime_files_ui::theme::theme;
 
@@ -1349,354 +1350,108 @@ fn equalizer(time: f32) -> Div {
 // ---------------------------------------------------------------------------
 // Sidebar
 
-/// Width of the sidebar preview: about the real sidebar's, so rows, bars
-/// and names read at their true size.
-pub(crate) const SIDEBAR_PREVIEW_W: f32 = 236.0;
-
-/// The sidebar as `[sidebar]` draws it, with sample places: its groups in
-/// their order, titles or lines, the tree, the drives' names and bars, the
-/// rows' height, the strip of icons. Drawn at the real size, beside the
-/// options that change it.
-#[cfg(test)]
-pub(crate) fn sidebar_preview(look: &prime_files_core::config::SidebarLook, tags_shown: bool) -> Div {
-    sidebar_preview_with(look, tags_shown, &mut |_, group| group.into_any_element())
+/// The sidebar itself, drawn by the pane last on screen, with over each group
+/// what carries it to another's place and shows which part of the bar it is.
+/// A view of its own, so it is only drawn while it is in view.
+pub(crate) struct SidebarPreview {
+    pane: gpui::WeakEntity<crate::explorer::ExplorerPane>,
+    settings: gpui::WeakEntity<SettingsPage>,
+    /// The group under the pointer, here or in the list of groups.
+    pub(crate) hovered: Option<prime_files_core::config::SidebarSection>,
+    _follow: Option<gpui::Subscription>,
 }
 
-/// The preview, each group (or card) handed to `group` with the section it
-/// stands for before it goes in: Settings makes each one draggable to
-/// another's place.
-pub(crate) fn sidebar_preview_with(
-    look: &prime_files_core::config::SidebarLook,
-    tags_shown: bool,
-    group: &mut dyn FnMut(prime_files_core::config::SidebarSection, Div) -> AnyElement,
-) -> Div {
-    use prime_files_core::config::{DriveLabel, DriveUsage, SidebarDensity, SidebarSection};
+impl SidebarPreview {
+    pub(crate) fn new(settings: gpui::WeakEntity<SettingsPage>) -> Self {
+        Self { pane: gpui::WeakEntity::new_invalid(), settings, hovered: None, _follow: None }
+    }
 
-    let row_height = match look.density {
-        SidebarDensity::Compact => 22.0,
-        SidebarDensity::Normal => 28.0,
-        SidebarDensity::Comfortable => 34.0,
-    };
-    let strip = look.icons_only;
-    let tree = look.tree && !strip;
-    let usage = if strip { DriveUsage::None } else { look.drive_usage };
-    // The sample folder on screen: Projetos, on D:.
-    let disk = t!("Disco (C:)").trim_end_matches("(C:)").trim_end().to_string();
-    let drive_name = |letter: &str| match look.drive_label {
-        DriveLabel::Name => format!("{disk} ({letter})"),
-        DriveLabel::LetterFirst => format!("{letter} {disk}"),
-        DriveLabel::Letter => letter.to_string(),
-    };
-    let folder = || PreviewIcon::Path("icons/folder.svg", FOLDER);
+    /// Draws the sidebar of `pane`.
+    pub(crate) fn follow(&mut self, pane: &gpui::Entity<crate::explorer::ExplorerPane>, cx: &mut Context<Self>) {
+        if self.pane.entity_id() != pane.entity_id() {
+            self.pane = pane.downgrade();
+            self._follow = Some(cx.observe(pane, |_, _, cx| cx.notify()));
+        }
+    }
 
-    // A list of rows per group, so cards can hold one group each.
-    let mut groups: Vec<Vec<AnyElement>> = Vec::new();
-    // The section each of `groups` stands for.
-    let mut owners: Vec<SidebarSection> = Vec::new();
-    let mut first = true;
-    let cards = look.cards && !strip;
-    // Opens a group the way the sidebar does: its title, or a line, or the
-    // small name of a list of the person's own.
-    let mut begin = |groups: &mut Vec<Vec<AnyElement>>, section: SidebarSection, title: &str, labeled: bool| {
-        let was_first = std::mem::replace(&mut first, false) || cards;
-        groups.push(Vec::new());
-        owners.push(section);
-        let Some(rows) = groups.last_mut() else {
-            return;
+    /// The pointer came over `section`, or left it.
+    pub(super) fn hover(
+        &mut self,
+        section: prime_files_core::config::SidebarSection,
+        over: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let hovered = match over {
+            true => Some(section),
+            // Another group's "came over" may be heard before this "left".
+            false if self.hovered == Some(section) => None,
+            false => self.hovered,
         };
-        let line = || div().my(px(6.0)).mx(px(6.0)).h(px(1.0)).bg(rgb(theme::border())).into_any_element();
-        if strip {
-            if !was_first {
-                rows.push(line());
-            }
-        } else if look.headers {
-            rows.push(
-                div()
-                    .h(px(24.0))
-                    .when(!was_first, |this| this.mt(px(8.0)))
-                    .pl(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme::muted()))
-                    .child(Icon::new(gpui_component::IconName::ChevronDown).size_3().text_color(rgb(theme::gray_500())))
-                    .child(title.to_string())
-                    .into_any_element(),
-            );
-        } else if labeled {
-            rows.push(
-                div()
-                    .h(px(24.0))
-                    .when(!was_first, |this| this.mt(px(8.0)))
-                    .pl(px(8.0))
-                    .flex()
-                    .items_center()
-                    .text_xs()
-                    .text_color(rgb(theme::muted()))
-                    .child(title.to_string())
-                    .into_any_element(),
-            );
-        } else if !was_first {
-            rows.push(line());
-        }
-    };
-    let row = |name: String, icon: PreviewIcon, spec: PreviewRow| {
-        preview_row(name, icon, spec, row_height, strip, tree, look.tree_lines, usage)
-    };
-    let leaf = PreviewRow { depth: 0, node: None, active: false, used: None };
-
-    for section in &look.sections {
-        match section {
-            SidebarSection::QuickAccess => {
-                begin(&mut groups, *section, t!("Acesso rápido"), false);
-                for (name, active) in [(t!("Documentos"), false), (t!("Projetos"), !tree), (t!("Imagens"), false)] {
-                    push(&mut groups, row(name.to_string(), folder(), PreviewRow { active, ..leaf }));
-                }
-            }
-            SidebarSection::Favorites => {
-                begin(&mut groups, *section, t!("Favoritos"), true);
-                push(&mut groups, row("Roteiro.docx".to_string(), PreviewIcon::Path("icons/file-text.svg", 0x3E63DD), leaf));
-            }
-            SidebarSection::UserFolders => {
-                begin(&mut groups, *section, t!("Pastas pessoais"), true);
-                for name in [t!("Documentos"), t!("Imagens"), t!("Vídeos")] {
-                    push(&mut groups, row(name.to_string(), folder(), leaf));
-                }
-            }
-            SidebarSection::Recent => {
-                begin(&mut groups, *section, t!("Recentes"), true);
-                for name in [t!("Projetos"), t!("Vídeos"), t!("Trabalho")] {
-                    push(&mut groups, row(name.to_string(), PreviewIcon::Path("icons/clock.svg", theme::muted()), leaf));
-                }
-            }
-            SidebarSection::Bookmarks => {
-                begin(&mut groups, *section, t!("Marcadores"), true);
-                for name in [t!("Trabalho"), t!("Projetos")] {
-                    push(&mut groups, row(name.to_string(), PreviewIcon::Path("icons/star.svg", FOLDER), leaf));
-                }
-            }
-            SidebarSection::Drives | SidebarSection::ThisPc => {
-                let under_pc = *section == SidebarSection::ThisPc;
-                if under_pc {
-                    begin(&mut groups, *section, "", false);
-                    push(&mut groups, row(
-                        t!("Este Computador").to_string(),
-                        PreviewIcon::Path("icons/app-window.svg", theme::muted()),
-                        PreviewRow { node: tree.then_some(true), ..leaf },
-                    ));
-                } else {
-                    begin(&mut groups, *section, t!("Discos"), true);
-                }
-                let depth = usize::from(under_pc);
-                let drive = |used: f32, open: bool| {
-                    PreviewRow { depth, node: tree.then_some(open), active: false, used: Some(used) }
-                };
-                push(&mut groups, row(drive_name("C:"), PreviewIcon::Path("icons/database.svg", theme::muted()), drive(0.72, false)));
-                // D: open down to the folder on screen, as the tree does
-                // with "Expand to the current folder".
-                let open = tree && look.follow_folder;
-                push(&mut groups, row(drive_name("D:"), PreviewIcon::Path("icons/database.svg", theme::muted()), drive(0.38, open)));
-                if open {
-                    push(&mut groups, row(t!("Projetos").to_string(), folder(), PreviewRow { depth: depth + 1, node: Some(false), active: true, used: None }));
-                    push(&mut groups, row(t!("Trabalho").to_string(), folder(), PreviewRow { depth: depth + 1, node: Some(false), active: false, used: None }));
-                }
-            }
-            SidebarSection::Network => {
-                begin(&mut groups, *section, t!("Locais"), false);
-                push(&mut groups, row(t!("Rede").to_string(), PreviewIcon::Path("icons/server.svg", theme::muted()), leaf));
-            }
-            SidebarSection::Tags => {
-                if !tags_shown {
-                    continue;
-                }
-                begin(&mut groups, *section, t!("Tags"), true);
-                for (name, color) in [(t!("Importante"), 0xE5484D), (t!("Trabalho"), 0x3E63DD), (t!("Pessoal"), 0x46A758)] {
-                    push(&mut groups, row(name.to_string(), PreviewIcon::Dot(color), leaf));
-                }
-            }
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            cx.notify();
         }
     }
-
-    // Each group in a box of its own, a card or not, so it can be handed on
-    // whole.
-    let rows: Vec<AnyElement> = groups
-        .into_iter()
-        .zip(owners)
-        .filter(|(rows, _)| !rows.is_empty())
-        .map(|(rows, section)| {
-            let body = div().flex().flex_col().gap(px(1.0)).rounded(px(if cards { 8.0 } else { 4.0 })).children(rows);
-            let body = if cards {
-                body.p(px(4.0)).bg(rgb(theme::bg_secondary())).border_1().border_color(rgb(theme::border()))
-            } else {
-                body
-            };
-            group(section, body)
-        })
-        .collect();
-    div()
-        .w(px(if strip { 44.0 + 16.0 } else { SIDEBAR_PREVIEW_W }))
-        // As tall as the groups ask: a cap of 560 px cut the last ones off
-        // once many were on (the owner, 10/11/2026), and the options beside
-        // it run much longer.
-        .flex_shrink_0()
-        .py(px(8.0))
-        .px(px(if strip { 4.0 } else { 6.0 }))
-        .flex()
-        .flex_col()
-        .gap(px(if cards { 6.0 } else { 1.0 }))
-        .rounded(px(10.0))
-        .bg(rgb(theme::bg()))
-        .border_1()
-        .border_color(rgb(theme::border()))
-        .children(rows)
 }
 
-// A row into the group begun last.
-fn push(groups: &mut Vec<Vec<AnyElement>>, row: AnyElement) {
-    match groups.last_mut() {
-        Some(rows) => rows.push(row),
-        None => groups.push(vec![row]),
-    }
-}
-
-#[derive(Clone, Copy)]
-enum PreviewIcon {
-    // An icon of the app's set, in a colour.
-    Path(&'static str, u32),
-    // A tag's dot.
-    Dot(u32),
-}
-
-#[derive(Clone, Copy)]
-struct PreviewRow {
-    depth: usize,
-    // `Some(open)` for a tree node.
-    node: Option<bool>,
-    active: bool,
-    // How full the drive is, for its bar.
-    used: Option<f32>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn preview_row(
-    name: String,
-    icon: PreviewIcon,
-    spec: PreviewRow,
-    row_height: f32,
-    strip: bool,
-    tree: bool,
-    tree_lines: bool,
-    usage: prime_files_core::config::DriveUsage,
-) -> AnyElement {
-    use prime_files_core::config::DriveUsage;
-    const CHEVRON: f32 = 16.0;
-    let icon = match icon {
-        PreviewIcon::Path(path, color) => Icon::new(Icon::empty()).path(path).size_4().text_color(rgb(color)).into_any_element(),
-        PreviewIcon::Dot(color) => div().size(px(10.0)).mx(px(3.0)).rounded_full().bg(rgb(color)).into_any_element(),
-    };
-    let bar = |fraction: f32, height: f32| {
-        div()
-            .h(px(height))
-            .w_full()
-            .rounded_full()
-            .bg(rgb(theme::border()))
-            .child(div().h_full().w(gpui::relative(fraction)).rounded_full().bg(rgb(theme::accent())))
-    };
-    let below = usage == DriveUsage::Below && spec.used.is_some();
-    let base = div()
-        .relative()
-        .w_full()
-        .flex_shrink_0()
-        .h(px(row_height + if below { 6.0 } else { 0.0 }))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .rounded(px(4.0))
-        .when(spec.active, |this| this.bg(rgb(theme::accent_subtle())));
-    if strip {
-        return base.justify_center().child(icon).into_any_element();
-    }
-    let indent = if tree { spec.depth as f32 * CHEVRON } else { 0.0 };
-    let chevron = match spec.node {
-        Some(open) => div()
-            .w(px(CHEVRON))
-            .flex()
-            .flex_shrink_0()
-            .justify_center()
-            .child(
-                Icon::new(if open { gpui_component::IconName::ChevronDown } else { gpui_component::IconName::ChevronRight })
-                    .size_3()
-                    .text_color(rgb(theme::gray_500())),
-            ),
-        None => div().w(px(if tree { CHEVRON } else { 0.0 })).flex_shrink_0(),
-    };
-    let guides = (tree && tree_lines).then(|| {
-        (0..spec.depth).map(|level| {
+impl gpui::Render for SidebarPreview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::explorer::view::panels;
+        let column = panels::side(panels::Panel::Sidebar).is_column();
+        let preview = cx.entity().downgrade();
+        let settings = self.settings.clone();
+        let hovered = self.hovered;
+        let cover = move |section: prime_files_core::config::SidebarSection| {
+            let preview = preview.clone();
+            let settings = settings.clone();
+            let name = super::section_name(section);
             div()
+                .id(gpui::ElementId::NamedInteger("preview-section".into(), section as u64))
                 .absolute()
-                .top(px(-1.0))
-                .bottom(px(0.0))
-                .left(px(2.0 + level as f32 * CHEVRON + CHEVRON / 2.0))
-                .w(px(1.0))
-                .bg(rgb(theme::border()))
-        })
-    });
-    base.pl(px(2.0 + indent))
-        .pr(px(8.0))
-        .children(guides.into_iter().flatten())
-        .child(chevron)
-        .child(icon)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_sm()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(rgb(theme::fg()))
-                .child(name),
-        )
-        .when_some(spec.used.filter(|_| usage == DriveUsage::Beside), |this, used| {
-            this.child(div().w(px(34.0)).flex_shrink_0().child(bar(used, 4.0)))
-        })
-        .when_some(spec.used.filter(|_| below), |this, used| {
-            this.pb(px(6.0)).child(
-                div()
-                    .absolute()
-                    .left(px(2.0 + indent + if tree { CHEVRON } else { 0.0 } + 16.0 + 6.0))
-                    .right(px(10.0))
-                    .bottom(px(4.0))
-                    .child(bar(used, 3.0)),
-            )
-        })
-        .into_any_element()
-}
-
-#[cfg(test)]
-mod sidebar_preview_tests {
-    use prime_files_core::config::{DriveLabel, DriveUsage, SidebarStyle};
-
-    // Every style, and each with the parts that change the drawing turned
-    // the other way, builds without a panic.
-    #[test]
-    fn every_style_and_part_builds() {
-        for style in SidebarStyle::ALL {
-            let look = style.look();
-            super::sidebar_preview(&look, true);
-            let turned = prime_files_core::config::SidebarLook {
-                tree: !look.tree,
-                tree_lines: !look.tree_lines,
-                follow_folder: !look.follow_folder,
-                headers: !look.headers,
-                icons_only: !look.icons_only,
-                drive_usage: if look.drive_usage == DriveUsage::Below { DriveUsage::Beside } else { DriveUsage::Below },
-                drive_label: if look.drive_label == DriveLabel::Name { DriveLabel::Letter } else { DriveLabel::Name },
-                ..look
-            };
-            super::sidebar_preview(&turned, false);
-        }
+                .inset_0()
+                .rounded(px(6.0))
+                // The rows under it open folders and menus: nothing of the
+                // preview does, but the wheel still scrolls the page.
+                .block_mouse_except_scroll()
+                .cursor(gpui::CursorStyle::OpenHand)
+                .when(hovered == Some(section), |this| {
+                    this.bg(gpui::rgba(theme::accent() << 8 | 0x24)).border_1().border_color(rgb(theme::accent()))
+                })
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(format!("{name} · {}", t!("Arraste para mudar a ordem")))
+                        .build(window, cx)
+                })
+                .on_hover(move |over, _, cx| {
+                    preview.update(cx, |preview, cx| preview.hover(section, *over, cx)).log_err();
+                })
+                .on_drag(super::SectionDrag { section, name }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                .drag_over::<super::SectionDrag>(|style, _, _, _| style.bg(gpui::rgba(theme::accent() << 8 | 0x40)))
+                .on_drop(move |drag: &super::SectionDrag, _, cx| {
+                    let dragged = drag.section;
+                    settings
+                        .update(cx, |page, cx| {
+                            let order = page.config.sidebar.look().sections;
+                            page.pick(super::sections_pick(&super::moved_section(&order, dragged, section)), cx);
+                        })
+                        .log_err();
+                })
+                .into_any_element()
+        };
+        let drawn = self
+            .pane
+            .update(cx, |pane, cx| crate::explorer::view::sidebar::render_preview(pane, &cover, window, cx));
+        div()
+            .id("settings-sidebar-preview")
+            .flex_shrink_0()
+            .overflow_hidden()
+            .map(|this| match column {
+                true => this.w(px(panels::sidebar_width())),
+                false => this.w_full().h(px(panels::sidebar_band_height())),
+            })
+            .rounded(px(10.0))
+            .bg(rgb(theme::bg()))
+            .border_1()
+            .border_color(rgb(theme::border()))
+            .children(drawn.ok())
     }
 }

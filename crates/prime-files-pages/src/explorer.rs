@@ -31,7 +31,7 @@ mod model3d;
 mod smooth_scroll;
 mod page;
 mod pdf;
-mod picture;
+pub(crate) mod picture;
 mod path_edit;
 pub(crate) mod places;
 mod preview;

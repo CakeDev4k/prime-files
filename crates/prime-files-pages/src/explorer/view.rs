@@ -146,7 +146,7 @@ pub fn render(
                 return;
             }
             // Escape while a browser waits on Prime Files hands its dialog back.
-            if key_lc == "escape" && crate::file_dialog::picking().is_some() {
+            if key_lc == "escape" && this.answers_dialog() {
                 crate::file_dialog::cancel();
                 cx.stop_propagation();
                 cx.notify();

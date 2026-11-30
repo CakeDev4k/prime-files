@@ -65,10 +65,70 @@ pub struct WindowRequest {
 
 /// Opens an explorer window. The first one opened is the main window.
 pub fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
+    open_window_for(request, None, cx)
+}
+
+const SAVE_WINDOW_SIZE: (f32, f32) = (980.0, 640.0);
+
+/// Opens the window that answers a "Save as" of another program, centred on
+/// the screen that program is on. `area` is that screen, in gpui's pixels.
+/// It is gone with the dialog (`close_save_window`).
+pub(crate) fn open_save_window(dialog: &crate::file_dialog::Dialog, cx: &mut App) -> anyhow::Result<()> {
+    close_save_window(cx);
+    let (width, height) = SAVE_WINDOW_SIZE;
+    let bounds = match crate::save_dialog::screen_of(dialog.id()) {
+        Some((x, y, screen_width, screen_height)) => {
+            // One larger than its screen would be thrown away by gpui.
+            let (width, height) = (width.min(screen_width), height.min(screen_height));
+            Bounds::new(
+                point(px(x + (screen_width - width) / 2.0), px(y + (screen_height - height) / 2.0)),
+                size(px(width), px(height)),
+            )
+        }
+        None => Bounds::centered(None, size(px(width), px(height)), cx),
+    };
+    let request = WindowRequest { path: None, bounds: Some(WindowBounds::Windowed(bounds)), background: false };
+    let handle = open_window_for(request, Some(dialog.id()), cx)?;
+    let title = dialog.title.clone();
+    let id = dialog.id();
+    handle.update(cx, move |_, window, _| {
+        window.set_window_title(&title);
+        if let Some(hwnd) = crate::ipc::window_hwnd(window) {
+            crate::file_dialog::keep_in_front(id, hwnd);
+        }
+    })
+}
+
+/// Closes the window that answered a "Save as". Returns whether there was one.
+pub(crate) fn close_save_window(cx: &mut App) -> bool {
+    let Some((handle, _)) = cx.default_global::<OpenWindows>().saving.take() else {
+        return false;
+    };
+    // Already closed, by its X or by the save itself: nothing left to close.
+    handle.update(cx, |_, window, _| window.remove_window()).ok();
+    true
+}
+
+/// Runs `f` on the window answering a "Save as", while it is open.
+pub(crate) fn with_save_window<R>(
+    cx: &mut App,
+    f: impl FnOnce(&mut RootView, &mut Window, &mut Context<RootView>) -> R,
+) -> Option<R> {
+    let (handle, root) = cx.default_global::<OpenWindows>().saving.clone()?;
+    let root = root.upgrade()?;
+    handle.update(cx, |_, window, cx| root.update(cx, |root, cx| f(root, window, cx))).ok()
+}
+
+// `save_for`: the dialog the window answers, when it is one of those.
+fn open_window_for(
+    request: WindowRequest,
+    save_for: Option<isize>,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
     let Some(setup) = cx.try_global::<WindowSetup>().cloned() else {
         anyhow::bail!("the window setup was not installed");
     };
-    let primary = cx.try_global::<OpenWindows>().is_none_or(|open| open.windows.is_empty());
+    let primary = save_for.is_none() && cx.try_global::<OpenWindows>().is_none_or(|open| open.windows.is_empty());
     let bounds = request.bounds.or_else(|| primary.then(|| kept_bounds(&setup, cx)).flatten()).unwrap_or_else(|| {
         WindowBounds::Windowed(Bounds::centered(None, size(px(config::WINDOW_WIDTH), px(config::WINDOW_HEIGHT)), cx))
     });
@@ -108,7 +168,15 @@ pub fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<AnyWi
                 cx,
             )
         });
-        register(window.window_handle(), view.downgrade(), cx);
+        match save_for {
+            // Not one of the windows folders from other programs open in,
+            // nor one the Shell may put them in: it closes in a moment.
+            Some(dialog) => {
+                view.update(cx, |root, _| root.answer_save(dialog));
+                cx.default_global::<OpenWindows>().saving = Some((window.window_handle(), view.downgrade()));
+            }
+            None => register(window.window_handle(), view.downgrade(), cx),
+        }
         if let Some(path) = &request.path {
             view.update(cx, |root, cx| {
                 if primary {
@@ -156,6 +224,8 @@ pub fn open_window_at(folder: String, origin: gpui::Point<Pixels>, window_size: 
 struct OpenWindows {
     windows: Vec<(AnyWindowHandle, WeakEntity<RootView>)>,
     last: Option<AnyWindowHandle>,
+    // The one answering a "Save as".
+    saving: Option<(AnyWindowHandle, WeakEntity<RootView>)>,
 }
 
 impl Global for OpenWindows {}

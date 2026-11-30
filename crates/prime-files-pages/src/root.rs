@@ -80,6 +80,11 @@ pub struct RootView {
     _config_watcher: Option<ConfigWatcher>,
     // The Name box, file types and Open/Cancel while a browser's Open dialog
     // waits on Prime Files (`picking_bar`).
+    /// The dialog this window was brought forward to answer: with several
+    /// windows open, a "Save as" belongs to one.
+    pub(crate) picking_target: isize,
+    /// Opened for that dialog alone, and closed with it.
+    pub(crate) save_window: bool,
     pub(crate) picking_bar: Option<crate::picking_bar::PickingBar>,
     // This window among the Shell's folder windows, so a "show in folder"
     // aimed at the folder it shows selects the file here (issue #56), and
@@ -142,6 +147,8 @@ impl RootView {
             config_overrides,
             config_status: None,
             _config_watcher: None,
+            picking_target: 0,
+            save_window: false,
             picking_bar: None,
             shell_window: None,
             shell_folder: String::new(),
@@ -176,6 +183,13 @@ impl RootView {
         })
         .detach();
         view
+    }
+
+    /// Makes this the window that answers the "Save as" `dialog`.
+    pub(crate) fn answer_save(&mut self, dialog: isize) {
+        self.picking_target = dialog;
+        self.save_window = true;
+        self.shell_window = None;
     }
 
     // Lists this window among the Shell's folder windows (issue #56). The
@@ -303,6 +317,9 @@ impl RootView {
             format!("config: {summary} ({})", self.config_path.display())
         });
 
+        crate::file_dialog::set_save_enabled(config.explorer.save_in_prime_files);
+        crate::file_dialog::set_open_enabled(config.explorer.open_in_prime_files);
+        crate::file_dialog::set_preview_enabled(config.explorer.save_preview);
         crate::reveal::set_enabled(config.explorer.reveal_from_other_apps);
         let ui = config.ui.clone();
         let explorer_cfg = config.explorer.clone();
@@ -403,6 +420,9 @@ impl RootView {
     /// the tab on screen goes to that window's folder, as Listary takes a
     /// dialog there.
     fn follow_explorer_visit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::file_dialog::picking().is_some() && !self.save_window {
+            return;
+        }
         let Some(hwnd) = crate::file_dialog::take_explorer_visit() else {
             return;
         };
@@ -449,7 +469,11 @@ impl RootView {
                     .flex_shrink_0()
                     .text_color(rgb(theme::accent()))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(tf!("Escolhendo para {browser} ({title})", browser = browser, title = dialog.title)),
+                    .child(if dialog.save {
+                        tf!("Salvando para {app} ({title})", app = browser, title = dialog.title)
+                    } else {
+                        tf!("Escolhendo para {browser} ({title})", browser = browser, title = dialog.title)
+                    }),
             )
             .child(
                 div()
@@ -459,7 +483,13 @@ impl RootView {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(rgb(theme::fg_secondary()))
-                    .child(t!("Duplo clique ou Enter num arquivo para enviá-lo. Esc devolve a janela.")),
+                    .child(if dialog.save {
+                        t!("Abra a pasta, confira o nome e clique em Salvar. Esc devolve a janela do Windows.")
+                    } else if dialog.folder {
+                        t!("Abra a pasta e clique em Selecionar pasta. Esc devolve a janela do Windows.")
+                    } else {
+                        t!("Duplo clique ou Enter num arquivo para enviá-lo. Esc devolve a janela.")
+                    }),
             )
     }
 
@@ -619,7 +649,7 @@ impl Render for RootView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::handle_account_action))
             .children(toolbar)
-            .when_some(crate::file_dialog::picking(), |this, dialog| {
+            .when_some(crate::file_dialog::picking().filter(|dialog| dialog.id() == self.picking_target), |this, dialog| {
                 this.child(self.render_picking_banner(dialog, cx))
             })
             .child(
@@ -700,6 +730,8 @@ impl RootView {
         if let Some(section) = section {
             self.settings.update(cx, |page, cx| page.show_section(section, cx));
         }
+        let pane = self.explorer.read(cx).shown_pane();
+        self.settings.update(cx, |page, cx| page.follow_pane(&pane, cx));
         self.set_page(PageKind::Settings, cx);
     }
 

@@ -299,6 +299,11 @@ impl PaletteHost for QuickSearch {
     fn palette_chose(&mut self, chosen: Chosen, _window: &mut Window, cx: &mut Context<Self>) {
         // The preview's Open is Enter on a file.
         let (path, dir, in_folder) = match chosen {
+            Chosen::NewTab { path, dir } => {
+                let (folder, select) = if dir { (path, None) } else { (parent_of(&path), Some(path)) };
+                cx.defer(move |cx| show_in_prime_files(folder, select, true, cx));
+                return;
+            }
             Chosen::Path { path, dir, in_folder } => (path, dir, in_folder),
             Chosen::Open(path) => (path, false, false),
             Chosen::Tab(_) | Chosen::Empty => return,
@@ -309,18 +314,24 @@ impl PaletteHost for QuickSearch {
         cx.defer(move |cx| {
             if crate::file_dialog::picking().is_some() {
                 if dir {
-                    show_in_prime_files(path, None, cx);
-                } else if crate::file_dialog::deliver(std::slice::from_ref(&path)) {
-                    crate::windows::with_target_now(cx, |_, window, _| window.minimize_window());
+                    show_in_save_window(path, cx);
+                } else if crate::file_dialog::saving() {
+                    show_in_save_window(parent_of(&path), cx);
+                    crate::file_dialog::propose(path);
                 } else {
-                    show_in_prime_files(parent_of(&path), Some(path), cx);
+                    // Refused, the dialog is back on screen; either way the
+                    // window that answered it has nothing left to do.
+                    if !crate::file_dialog::deliver(std::slice::from_ref(&path)) {
+                        tracing::debug!("the dialog did not take the file found");
+                    }
+                    crate::windows::close_save_window(cx);
                 }
                 return;
             }
             match target {
                 Target::Dialog(hwnd) if crate::file_dialog::fill_dialog(hwnd, &path) => {}
-                _ if dir => show_in_prime_files(path, None, cx),
-                _ if in_folder => show_in_prime_files(parent_of(&path), Some(path), cx),
+                _ if dir => show_in_prime_files(path, None, false, cx),
+                _ if in_folder => show_in_prime_files(parent_of(&path), Some(path), false, cx),
                 _ => crate::explorer::open_with_default(&path),
             }
         });
@@ -372,12 +383,31 @@ fn parent_of(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+fn show_in_save_window(folder: String, cx: &mut App) {
+    let shown = crate::windows::with_save_window(cx, |root, window, cx| {
+        let pane = root.explorer_entity().read(cx).group.active_pane().clone();
+        pane.update(cx, |pane, cx| pane.change_dir(folder, window, cx));
+        window.activate_window();
+        cx.notify();
+    });
+    if shown.is_none() {
+        tracing::debug!("the save window closed before the search answered");
+    }
+}
+
 // Shows `folder` in the Prime Files window used last, in a new tab, with
-// `select` selected; opens a window when there is none.
-fn show_in_prime_files(folder: String, select: Option<String>, cx: &mut App) {
+// `select` selected; opens a window when there is none. `always_new` makes a
+// tab even where the settings would have the one on screen go there.
+fn show_in_prime_files(folder: String, select: Option<String>, always_new: bool, cx: &mut App) {
     let shown = crate::windows::with_target_now(cx, |root, window, cx| {
         root.show_explorer(cx);
-        root.explorer_entity().update(cx, |page, cx| page.open_path(folder.clone(), select.clone(), window, cx));
+        root.explorer_entity().update(cx, |page, cx| {
+            if always_new {
+                page.open_in_new_tab(folder.clone(), select.clone(), false, window, cx);
+            } else {
+                page.open_path(folder.clone(), select.clone(), window, cx);
+            }
+        });
         window.activate_window();
     });
     if shown.is_none() {
@@ -390,6 +420,12 @@ fn show_in_prime_files(folder: String, select: Option<String>, cx: &mut App) {
             tracing::warn!("could not open a window for the quick search: {error}");
         }
     }
+}
+
+/// Gives `hwnd`, a window of this process, the keyboard, whichever program
+/// has it.
+pub(crate) fn take_foreground(hwnd: i64) {
+    platform::take_foreground(hwnd);
 }
 
 #[cfg(windows)]
@@ -431,7 +467,7 @@ mod platform {
     /// program in front give the foreground away, not a program take it;
     /// joined for a moment to the input of the one in front, Prime Files is
     /// that program.
-    pub fn take_foreground(hwnd: i64) {
+    pub(crate) fn take_foreground(hwnd: i64) {
         unsafe {
             let window = HWND(hwnd as *mut _);
             // A mouse "move" by nothing: Windows lets the process that sent

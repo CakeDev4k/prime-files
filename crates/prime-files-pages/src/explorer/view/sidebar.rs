@@ -1,4 +1,4 @@
-use prime_files_core::config::{DriveLabel, DriveUsage, SidebarDensity, SidebarLook, SidebarSection};
+use prime_files_core::config::{DriveLabel, DriveUsage, QuickOrder, QuickShow, SidebarGroup, SidebarDensity, SidebarLook, SidebarSection};
 use prime_files_core::t;
 use crate::explorer::ExplorerPane;
 use crate::explorer::bookmarks::{BookmarkGroup, Bookmarks};
@@ -26,6 +26,8 @@ struct Draw {
     drive_usage: DriveUsage,
     drive_label: DriveLabel,
     cards: bool,
+    pins: bool,
+    parents: bool,
 }
 
 impl Draw {
@@ -44,6 +46,18 @@ impl Draw {
             drive_usage: if look.icons_only { DriveUsage::None } else { look.drive_usage },
             drive_label: look.drive_label,
             cards: look.cards && !look.icons_only,
+            pins: true,
+            parents: false,
+        }
+    }
+
+    // As `section` is drawn, with the group's own settings.
+    fn of_section(look: &SidebarLook, section: SidebarSection) -> Self {
+        let own = look.group(section);
+        Self {
+            pins: own.pins.unwrap_or(true),
+            parents: own.parents.unwrap_or(false),
+            ..Self::of(&look.of(section))
         }
     }
 
@@ -87,6 +101,35 @@ thread_local! {
     pub(crate) static RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The sidebar as the panes draw it, not scrolled and answering nothing: what
+/// `cover` makes for each group lies over it and takes the mouse. Settings'
+/// preview, so it can never differ from the sidebar it stands for.
+pub(crate) fn render_preview(
+    page: &mut ExplorerPane,
+    cover: &dyn Fn(SidebarSection) -> AnyElement,
+    window: &mut Window,
+    cx: &mut Context<ExplorerPane>,
+) -> AnyElement {
+    let list = groups(page, Some(cover), window, cx);
+    if super::panels::side(super::panels::Panel::Sidebar).is_column() {
+        div().py(px(8.0)).flex().flex_col().child(list).into_any_element()
+    } else {
+        div()
+            .id("sidebar-preview-band")
+            .size_full()
+            .py(px(BAND_PADDING))
+            .flex()
+            .overflow_x_scroll()
+            .child(list)
+            .into_any_element()
+    }
+}
+
+// `body` as the sidebar's `section`, under its cover when it has one.
+fn covered(section: SidebarSection, body: Div, cover: Option<&dyn Fn(SidebarSection) -> AnyElement>) -> Div {
+    body.when_some(cover, |this, cover| this.relative().child(cover(section)))
+}
+
 /// Renders the sidebar by `[sidebar]`: the groups its style lists, in its
 /// order, each as Explorer, File Pilot, One Commander or Finder draws it.
 /// Names and icons come from the Shell, so they match Explorer's.
@@ -97,54 +140,20 @@ pub fn render(
 ) -> AnyElement {
     #[cfg(test)]
     RENDERS.set(RENDERS.get() + 1);
-    page.ensure_places(cx);
-    let look = crate::explorer::places::look();
-    let draw = Draw::of(&look);
-    let icon_px = ((ICON_SIZE * window.scale_factor()).round() as u32).max(16);
-    let places = page.sidebar.places.clone().unwrap_or_default();
+    let list = groups(page, None, window, cx);
     // Docked above or below the listing the sidebar is a wide, short band:
     // a tree would show three rows of it. Each group becomes a line of
     // chips that wraps instead, its name at the start.
     if !super::panels::side(super::panels::Panel::Sidebar).is_column() {
-        return render_band(page, &places, &look, icon_px, cx).into_any_element();
-    }
-    if draw.tree
-        && look.follow_folder
-        && look.sections.iter().any(|section| matches!(section, SidebarSection::ThisPc | SidebarSection::Drives))
-    {
-        page.follow_current_folder(cx);
-    }
-
-    let mut list = div()
-        .flex()
-        .flex_col()
-        .px(px(if draw.icons_only { 4.0 } else { 6.0 }))
-        .gap(px(if draw.cards { 6.0 } else { 1.0 }));
-    let mut first = true;
-    let body = || div().flex().flex_col().gap(px(1.0));
-    for section in &look.sections {
-        if section_is_empty(*section, &places, &look, cx) {
-            continue;
-        }
-        let mut bodies = Vec::new();
-        if *section == SidebarSection::Bookmarks {
-            for group in Bookmarks::groups(cx) {
-                bodies.push(bookmark_group(page, body(), &group, draw, &mut first, icon_px, cx));
-            }
-        } else {
-            bodies.push(render_section(page, body(), *section, &places, &look, draw, &mut first, icon_px, cx));
-        }
-        for group in bodies {
-            list = list.child(if draw.cards { card(group) } else { group });
-        }
-        // One Commander's button, right under the groups. At the end of the
-        // whole bar (under Drives) the group it made, and its name field,
-        // came up far above it, often out of sight: the click looked like it
-        // did nothing (the owner, 09/11/2026). Here the field opens just
-        // over the button that was clicked.
-        if *section == SidebarSection::Bookmarks && !draw.icons_only {
-            list = list.child(new_group_button(draw, cx));
-        }
+        return div()
+            .id("sidebar")
+            .size_full()
+            .when(!page.framed.sidebar, |this| this.bg(rgb(theme::bg())))
+            .py(px(BAND_PADDING))
+            .flex()
+            .overflow_x_scroll()
+            .child(list)
+            .into_any_element();
     }
 
     // A bar to grab, shown while the pointer is over the sidebar: it only
@@ -171,6 +180,75 @@ pub fn render(
         .into_any_element()
 }
 
+// The sidebar's groups, a column or a band.
+fn groups(
+    page: &mut ExplorerPane,
+    cover: Option<&dyn Fn(SidebarSection) -> AnyElement>,
+    window: &mut Window,
+    cx: &mut Context<ExplorerPane>,
+) -> Div {
+    page.ensure_places(cx);
+    let look = crate::explorer::places::look();
+    let icons_only = look.icons_only;
+    let any_card = look.sections.iter().any(|section| Draw::of_section(&look, *section).cards);
+    let gap = if any_card { 6.0 } else { 1.0 };
+    let icon_px = ((ICON_SIZE * window.scale_factor()).round() as u32).max(16);
+    let places = page.sidebar.places.clone().unwrap_or_default();
+    if !super::panels::side(super::panels::Panel::Sidebar).is_column() {
+        return render_band(page, &places, &look, icon_px, cover, cx);
+    }
+    // A style whose drives are links never followed, though This PC is a
+    // tree in it.
+    let follows = |section: &SidebarSection| {
+        matches!(section, SidebarSection::ThisPc | SidebarSection::Drives)
+            && look.group(*section).tree.unwrap_or(look.tree)
+    };
+    if !icons_only && look.follow_folder && look.sections.iter().any(follows) {
+        page.follow_current_folder(cx);
+    }
+
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .px(px(if icons_only { 4.0 } else { 6.0 }))
+        .gap(px(gap));
+    let mut first = true;
+    let body = || div().flex().flex_col().gap(px(1.0));
+    for section in &look.sections {
+        if section_is_empty(*section, &places, &look, cx) {
+            continue;
+        }
+        let draw = Draw::of_section(&look, *section);
+        let mut bodies = Vec::new();
+        if *section == SidebarSection::Bookmarks {
+            for group in Bookmarks::groups(cx) {
+                bodies.push(bookmark_group(page, body(), &group, draw, &mut first, icon_px, cx));
+            }
+        } else {
+            bodies.push(render_section(page, body(), *section, &places, &look, draw, &mut first, icon_px, cx));
+        }
+        let mut whole = div()
+            .flex()
+            .flex_col()
+            .gap(px(gap))
+            .children(bodies.into_iter().map(|group| if draw.cards { card(group) } else { group }));
+        // One Commander's button, right under the groups. At the end of the
+        // whole bar (under Drives) the group it made, and its name field,
+        // came up far above it, often out of sight: the click looked like it
+        // did nothing (the owner, 09/11/2026). Here the field opens just
+        // over the button that was clicked.
+        if *section == SidebarSection::Bookmarks
+            && !draw.icons_only
+            && look.group(*section).add_row.unwrap_or(true)
+        {
+            whole = whole.child(new_group_button(draw, cx));
+        }
+        list = list.child(covered(*section, whole, cover));
+    }
+
+    list
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_section(
     page: &mut ExplorerPane,
@@ -183,6 +261,9 @@ fn render_section(
     icon_px: u32,
     cx: &mut Context<ExplorerPane>,
 ) -> Div {
+    let own = look.group(section);
+    let limit = own.limit.map_or(usize::MAX, |limit| limit as usize);
+    let devices: &[Place] = if own.devices.unwrap_or(true) { &places.devices } else { &[] };
     // A flat list of places under a name.
     let links = |page: &mut ExplorerPane,
                      mut list: Div,
@@ -199,7 +280,13 @@ fn render_section(
             begin_group(list, key, title.to_string(), labeled, Some(section), draw, first, cx);
         list = started.children(heading);
         if open {
-            for place in members {
+            for place in members.iter().take(limit) {
+                // Quick access is links unless its own key makes it a tree:
+                // the sidebar's is the drives'.
+                if section == SidebarSection::QuickAccess && own.tree == Some(true) && !draw.icons_only {
+                    list = tree(page, list, place, key, 0, Draw { tree: true, ..draw }, icon_px, cx);
+                    continue;
+                }
                 let spec = RowSpec { prefix: key, depth: 0, expandable: None, menu: RowMenu::Place };
                 list = list.child(row(page, place, spec, draw, icon_px, cx));
             }
@@ -208,7 +295,7 @@ fn render_section(
     };
     match section {
         SidebarSection::QuickAccess => {
-            links(page, list, "quick-access", t!("Acesso rápido"), false, &places.quick_access, first, cx)
+            links(page, list, "quick-access", t!("Acesso rápido"), false, &quick_access(places, &own), first, cx)
         }
         // Favorite files under a heading of their own, apart from the
         // folders (issue #24).
@@ -250,7 +337,7 @@ fn render_section(
                 for drive in &places.drives {
                     list = tree(page, list, drive, "drives", 0, draw, icon_px, cx);
                 }
-                list = device_rows(page, list, &places.devices, "drives", 0, draw, icon_px, cx);
+                list = device_rows(page, list, devices, "drives", 0, draw, icon_px, cx);
             }
             list
         }
@@ -271,9 +358,15 @@ fn render_section(
             list = list.child(row(page, &this_pc, spec, Draw { tree: true, ..draw }, icon_px, cx));
             if pc_open {
                 for drive in &places.drives {
+                    if own.tree == Some(false) {
+                        // Links, still indented under This PC.
+                        let spec = RowSpec { prefix: "this-pc", depth: 1, expandable: None, menu: RowMenu::Place };
+                        list = list.child(row(page, drive, spec, Draw { tree: true, ..draw }, icon_px, cx));
+                        continue;
+                    }
                     list = tree(page, list, drive, "this-pc", 1, Draw { tree: true, ..draw }, icon_px, cx);
                 }
-                list = device_rows(page, list, &places.devices, "this-pc", 1, Draw { tree: true, ..draw }, icon_px, cx);
+                list = device_rows(page, list, devices, "this-pc", 1, Draw { tree: true, ..draw }, icon_px, cx);
             }
             list
         }
@@ -294,31 +387,65 @@ fn render_section(
                 // The network places added by hand go under Network, where a
                 // share found by discovery would be.
                 if place.parsing_name.eq_ignore_ascii_case(crate::explorer::network::NETWORK) {
-                    list = network_rows(page, list, draw, cx);
+                    list = network_rows(page, list, draw, own.add_row.unwrap_or(true), cx);
                 }
             }
             if !has_network {
-                list = network_rows(page, list, draw, cx);
+                list = network_rows(page, list, draw, own.add_row.unwrap_or(true), cx);
             }
             list
         }
         SidebarSection::Tags => {
             if crate::explorer::tags::in_sidebar() {
-                list = tag_rows(page, list, draw, first, cx);
+                list = tag_rows(page, list, draw, own.counts.unwrap_or(true), first, cx);
             }
             list
         }
     }
 }
 
+// Quick access as the group's own settings list it. Nothing is unpinned in
+// Windows: what is left out only does not show here.
+fn quick_access(places: &Places, own: &SidebarGroup) -> Vec<Place> {
+    let frequent_limit = own.frequent_limit.map_or(usize::MAX, |limit| limit as usize);
+    let mut frequent = 0;
+    let mut kept: Vec<Place> = places
+        .quick_access
+        .iter()
+        .filter(|place| match own.show {
+            None => true,
+            Some(QuickShow::Pinned) => place.pinned,
+            Some(QuickShow::Frequent) => !place.pinned,
+        })
+        .filter(|place| {
+            if place.pinned {
+                return true;
+            }
+            frequent += 1;
+            frequent <= frequent_limit
+        })
+        .cloned()
+        .collect();
+    match own.order {
+        None => {}
+        // Stable: each half keeps Windows' order.
+        Some(QuickOrder::FrequentFirst) => kept.sort_by_key(|place| place.pinned),
+        Some(QuickOrder::Name) => kept.sort_by_key(|place| place.name.to_lowercase()),
+    }
+    kept
+}
+
 // Whether `section` has nothing to show: it is left out, so no empty title
 // or card stands for it.
 fn section_is_empty(section: SidebarSection, places: &Places, look: &SidebarLook, cx: &App) -> bool {
     match section {
-        SidebarSection::QuickAccess => places.quick_access.is_empty(),
+        SidebarSection::QuickAccess => quick_access(places, &look.group(section)).is_empty(),
         SidebarSection::Favorites => places.favorites.is_empty(),
         SidebarSection::UserFolders => places.user_folders.is_empty(),
-        SidebarSection::Drives => places.drives.is_empty() && places.devices.is_empty(),
+        SidebarSection::Drives => {
+            places.drives.is_empty()
+                && (places.devices.is_empty() || look.group(section).devices == Some(false))
+        }
         SidebarSection::Recent => look.recent_count == 0 || Bookmarks::recent(cx).is_empty(),
         SidebarSection::Tags => !crate::explorer::tags::in_sidebar(),
         SidebarSection::Bookmarks | SidebarSection::ThisPc | SidebarSection::Network => false,
@@ -726,33 +853,49 @@ fn render_band(
     places: &Places,
     look: &SidebarLook,
     icon_px: u32,
+    cover: Option<&dyn Fn(SidebarSection) -> AnyElement>,
     cx: &mut Context<ExplorerPane>,
-) -> impl IntoElement + use<> {
+) -> Div {
     let height = super::panels::sidebar_band_height();
     let rows = (((height - BAND_PADDING * 2.0 - BAND_HEADER) / BAND_ROW).floor() as usize).max(1);
-    let label = look.drive_label;
 
-    let place_items = |page: &mut ExplorerPane, members: &[Place], group: &str, cx: &mut Context<ExplorerPane>| {
+    let place_items = |page: &mut ExplorerPane,
+                       members: &[Place],
+                       group: &str,
+                       section: SidebarSection,
+                       cx: &mut Context<ExplorerPane>| {
+        let label = look.of(section).drive_label;
+        let own = look.group(section);
         members
             .iter()
-            .map(|place| band_place(page, place, group, label, icon_px, cx))
+            .take(own.limit.map_or(usize::MAX, |limit| limit as usize))
+            .map(|place| {
+                let mut item = band_place(page, place, group, label, icon_px, cx);
+                if own.drive_usage == Some(DriveUsage::None) {
+                    item.space = None;
+                }
+                item
+            })
             .collect::<Vec<_>>()
     };
 
-    let mut sections: Vec<(String, &'static str, Vec<BandItem>, Option<AnyElement>)> = Vec::new();
+    let mut sections: Vec<(SidebarSection, String, &'static str, Vec<BandItem>, Option<AnyElement>)> = Vec::new();
     for section in &look.sections {
+        let label = look.of(*section).drive_label;
+        let devices: &[Place] =
+            if look.group(*section).devices.unwrap_or(true) { &places.devices } else { &[] };
         match section {
             SidebarSection::QuickAccess => {
-                let quick = place_items(page, &places.quick_access, "quick", cx);
-                sections.push((t!("Acesso rápido").to_string(), "icons/star.svg", quick, None));
+                let quick = place_items(page, &quick_access(places, &look.group(*section)), "quick", *section, cx);
+                sections.push((*section, t!("Acesso rápido").to_string(), "icons/star.svg", quick, None));
             }
             SidebarSection::Favorites => {
-                let favorites = place_items(page, &places.favorites, "favorite", cx);
-                sections.push((t!("Favoritos").to_string(), "icons/star.svg", favorites, None));
+                let favorites = place_items(page, &places.favorites, "favorite", *section, cx);
+                sections.push((*section, t!("Favoritos").to_string(), "icons/star.svg", favorites, None));
             }
             SidebarSection::UserFolders => {
-                let folders = place_items(page, &places.user_folders, "user", cx);
-                sections.push((t!("Pastas pessoais").to_string(), "icons/home.svg", folders, None));
+                let folders = place_items(page, &places.user_folders, "user", *section, cx);
+                sections.push((*section, t!("Pastas pessoais").to_string(), "icons/home.svg", folders, None));
             }
             SidebarSection::Recent => {
                 let items = Bookmarks::recent(cx)
@@ -765,7 +908,7 @@ fn render_band(
                         item
                     })
                     .collect();
-                sections.push((t!("Recentes").to_string(), "icons/clock.svg", items, None));
+                sections.push((*section, t!("Recentes").to_string(), "icons/clock.svg", items, None));
             }
             SidebarSection::Bookmarks => {
                 for group in Bookmarks::groups(cx) {
@@ -788,13 +931,13 @@ fn render_band(
                         move |this, _, cx| this.bookmark_current_folder(id, cx),
                     )
                     .into_any_element();
-                    sections.push((group.name, "icons/star.svg", items, Some(add)));
+                    sections.push((*section, group.name, "icons/star.svg", items, Some(add)));
                 }
             }
             SidebarSection::Drives => {
-                let mut drives = place_items(page, &places.drives, "drive", cx);
-                drives.extend(place_items(page, &places.devices, "device", cx));
-                sections.push((t!("Discos").to_string(), "icons/database.svg", drives, None));
+                let mut drives = place_items(page, &places.drives, "drive", *section, cx);
+                drives.extend(place_items(page, devices, "device", *section, cx));
+                sections.push((*section, t!("Discos").to_string(), "icons/database.svg", drives, None));
             }
             SidebarSection::ThisPc => {
                 let pc_name = places
@@ -806,12 +949,12 @@ fn render_band(
                 if let Some(this_pc) = &places.this_pc {
                     drives.push(band_place(page, this_pc, "pc", label, icon_px, cx));
                 }
-                drives.extend(place_items(page, &places.drives, "pc-drive", cx));
-                drives.extend(place_items(page, &places.devices, "pc-device", cx));
-                sections.push((pc_name, "icons/app-window.svg", drives, None));
+                drives.extend(place_items(page, &places.drives, "pc-drive", *section, cx));
+                drives.extend(place_items(page, devices, "pc-device", *section, cx));
+                sections.push((*section, pc_name, "icons/app-window.svg", drives, None));
             }
             SidebarSection::Network => {
-                let mut other = place_items(page, &places.other, "other", cx);
+                let mut other = place_items(page, &places.other, "other", *section, cx);
                 for address in crate::explorer::network::NetworkPlaces::all(cx) {
                     let active = crate::explorer::same_path(&address, &page.cwd);
                     other.push(BandItem {
@@ -826,7 +969,7 @@ fn render_band(
                         editing: None,
                     });
                 }
-                sections.push((t!("Locais").to_string(), "icons/folder.svg", other, None));
+                sections.push((*section, t!("Locais").to_string(), "icons/folder.svg", other, None));
             }
             SidebarSection::Tags => {
                 if !crate::explorer::tags::in_sidebar() {
@@ -845,7 +988,9 @@ fn render_band(
                             target: BandTarget::Folder(location),
                             space: None,
                             menu: Some(BandMenu::Tag(tag.id)),
-                            note: counts.get(&tag.id).filter(|count| **count > 0).map(|count| count.to_string()),
+                            note: counts
+                                .get(&tag.id)
+                                .filter(|count| **count > 0 && look.group(*section).counts.unwrap_or(true)).map(|count| count.to_string()),
                             editing: page
                                 .sidebar
                                 .input
@@ -878,7 +1023,7 @@ fn render_band(
                     }))
                     .child(Icon::new(IconName::Plus).size_3())
                     .into_any_element();
-                sections.push((t!("Tags").to_string(), "icons/tag.svg", tags, Some(new_tag)));
+                sections.push((*section, t!("Tags").to_string(), "icons/tag.svg", tags, Some(new_tag)));
             }
         }
     }
@@ -888,7 +1033,7 @@ fn render_band(
     // the wheel moved nothing).
     let mut band = div().h_full().flex_shrink_0().flex().items_start().px(px(6.0));
     let mut first = true;
-    for (name, icon, items, extra) in sections {
+    for (section, name, icon, items, extra) in sections {
         if items.is_empty() && extra.is_none() {
             continue;
         }
@@ -902,8 +1047,7 @@ fn render_band(
             let column: Vec<AnyElement> = items.by_ref().take(rows).map(|item| band_cell(item, cx)).collect();
             columns = columns.child(div().w(px(BAND_CELL_WIDTH)).flex_shrink_0().flex().flex_col().children(column));
         }
-        band = band.child(
-            div()
+        let body = div()
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
@@ -921,17 +1065,10 @@ fn render_band(
                         .child(div().whitespace_nowrap().child(name))
                         .children(extra),
                 )
-                .child(columns),
-        );
+                .child(columns);
+        band = band.child(covered(section, body, cover));
     }
-    div()
-        .id("sidebar")
-        .size_full()
-        .when(!page.framed.sidebar, |this| this.bg(rgb(theme::bg())))
-        .py(px(BAND_PADDING))
-        .flex()
-        .overflow_x_scroll()
-        .child(band)
+    band
 }
 
 // A place of the Shell as a cell of the band.
@@ -1061,7 +1198,7 @@ fn band_cell(item: BandItem, cx: &mut Context<ExplorerPane>) -> AnyElement {
 }
 
 // The places added by hand, then the row (or field) to add another.
-fn network_rows(page: &mut ExplorerPane, mut list: Div, draw: Draw, cx: &mut Context<ExplorerPane>) -> Div {
+fn network_rows(page: &mut ExplorerPane, mut list: Div, draw: Draw, add_row: bool, cx: &mut Context<ExplorerPane>) -> Div {
     for address in crate::explorer::network::NetworkPlaces::all(cx) {
         let active = crate::explorer::same_path(&address, &page.cwd);
         let opened = address.clone();
@@ -1093,6 +1230,7 @@ fn network_rows(page: &mut ExplorerPane, mut list: Div, draw: Draw, cx: &mut Con
         .map(|field| field.input.clone());
     match adding {
         Some(input) => list.child(field_row(input, 1)),
+        None if !add_row => list,
         None => list.child(
             simple_row(
                 "network-add",
@@ -1112,7 +1250,7 @@ fn network_rows(page: &mut ExplorerPane, mut list: Div, draw: Draw, cx: &mut Con
 
 // The tags, each with its colour and how many items carry it; a click lists
 // them. A tag being renamed is a field in its place.
-fn tag_rows(page: &mut ExplorerPane, list: Div, draw: Draw, first: &mut bool, cx: &mut Context<ExplorerPane>) -> Div {
+fn tag_rows(page: &mut ExplorerPane, list: Div, draw: Draw, show_counts: bool, first: &mut bool, cx: &mut Context<ExplorerPane>) -> Div {
     let tags = Tags::all(cx);
     let counts = Tags::counts(cx);
     let (mut list, heading, open) =
@@ -1175,7 +1313,7 @@ fn tag_rows(page: &mut ExplorerPane, list: Div, draw: Draw, first: &mut bool, cx
                 0,
                 draw,
             )
-            .when(count > 0 && !draw.icons_only, |this| {
+            .when(show_counts && count > 0 && !draw.icons_only, |this| {
                 this.child(div().flex_shrink_0().text_xs().text_color(rgb(theme::muted())).child(count.to_string()))
             })
             // Three ways to name it, as users asked (Senkozinho and the owner,
@@ -1643,6 +1781,14 @@ fn row(
     } else {
         Vec::new()
     };
+    let parent = place
+        .path
+        .as_deref()
+        .and_then(|path| std::path::Path::new(path).parent())
+        .map(|parent| match parent.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => parent.to_string_lossy().into_owned(),
+        });
     let indent = if draw.tree { depth as f32 * CHEVRON_WIDTH } else { 0.0 };
     base.pl(px(2.0 + indent))
         .pr(px(8.0))
@@ -1703,7 +1849,20 @@ fn row(
                     }),
             )
         })
-        .when(place.pinned, |this| {
+        .when_some(parent.filter(|_| draw.parents && depth == 0), |this, parent| {
+            this.child(
+                div()
+                    .max_w(relative(0.45))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(rgb(theme::muted()))
+                    .child(parent),
+            )
+        })
+        .when(place.pinned && draw.pins, |this| {
             this.child(
                 Icon::new(Icon::empty())
                     .path("icons/pin.svg")
@@ -1721,6 +1880,25 @@ mod tests {
 
     fn drive(name: &str) -> Place {
         Place { name: name.to_string(), path: Some(r"D:\".to_string()), parsing_name: r"D:\".to_string(), pinned: false }
+    }
+
+    #[test]
+    fn quick_access_lists_what_its_settings_ask() {
+        use super::{Places, QuickOrder, QuickShow, SidebarGroup, quick_access};
+        let place = |name: &str, pinned| Place { pinned, ..folder_place(name, Some(name.to_string())) };
+        let places = Places {
+            quick_access: vec![place("z", true), place("b", true), place("y", false), place("a", false)],
+            ..Places::default()
+        };
+        let names = |own: SidebarGroup| -> String {
+            quick_access(&places, &own).into_iter().map(|place| place.name).collect()
+        };
+        assert_eq!(names(SidebarGroup::default()), "zbya");
+        assert_eq!(names(SidebarGroup { show: Some(QuickShow::Pinned), ..Default::default() }), "zb");
+        assert_eq!(names(SidebarGroup { show: Some(QuickShow::Frequent), ..Default::default() }), "ya");
+        assert_eq!(names(SidebarGroup { frequent_limit: Some(1), ..Default::default() }), "zby");
+        assert_eq!(names(SidebarGroup { order: Some(QuickOrder::FrequentFirst), ..Default::default() }), "yazb");
+        assert_eq!(names(SidebarGroup { order: Some(QuickOrder::Name), ..Default::default() }), "abyz");
     }
 
     #[test]

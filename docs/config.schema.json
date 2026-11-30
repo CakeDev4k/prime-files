@@ -186,6 +186,11 @@
           "default": "new-tab",
           "description": "Where a folder another program sends (Premiere's Reveal, a browser's\nShow in folder, the Desktop, Win+E) opens: a new tab of the window\nused last, the tab on screen, or a window of its own. RML asked to\nchoose (07/11/2026): a new tab behind, then torn off into a window,\nwas two steps for what they wanted in one."
         },
+        "open_in_prime_files": {
+          "default": true,
+          "description": "Whether the \"Open\" dialog of any program (Premiere's import) is\nreplaced by Prime Files. Off, only the browsers' is.",
+          "type": "boolean"
+        },
         "restore_tabs": {
           "default": true,
           "description": "When enabled, the previous session's tabs are restored on restart (§4).",
@@ -194,6 +199,16 @@
         "reveal_from_other_apps": {
           "default": true,
           "description": "Whether \"show in folder\" from other programs (Premiere's Reveal in\nExplorer, a browser's Show in folder) opens here instead of Explorer.",
+          "type": "boolean"
+        },
+        "save_in_prime_files": {
+          "default": true,
+          "description": "Whether the \"Save as\" dialog of other programs is replaced by Prime\nFiles.",
+          "type": "boolean"
+        },
+        "save_preview": {
+          "default": true,
+          "description": "Whether the \"Save as\" screen shows the picture being saved.",
           "type": "boolean"
         },
         "split_direction": {
@@ -436,6 +451,36 @@
       },
       "type": "object"
     },
+    "QuickOrder": {
+      "description": "The order of Quick access; left out, Windows' own.",
+      "oneOf": [
+        {
+          "const": "frequent-first",
+          "description": "The frequent folders, then the pinned ones.",
+          "type": "string"
+        },
+        {
+          "const": "name",
+          "description": "By name, pinned and frequent together.",
+          "type": "string"
+        }
+      ]
+    },
+    "QuickShow": {
+      "description": "What Quick access lists.",
+      "oneOf": [
+        {
+          "const": "pinned",
+          "description": "Only the folders pinned to it.",
+          "type": "string"
+        },
+        {
+          "const": "frequent",
+          "description": "Only the folders Windows adds by itself.",
+          "type": "string"
+        }
+      ]
+    },
     "Search": {
       "description": "Search backend selection.",
       "properties": {
@@ -522,6 +567,14 @@
             "null"
           ]
         },
+        "groups": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SidebarGroup"
+          },
+          "default": {},
+          "description": "What a group does apart from the others, as `[sidebar.groups.drives]`.",
+          "type": "object"
+        },
         "headers": {
           "default": null,
           "description": "Every group under its name, which a click folds; off, groups are\napart by a line.",
@@ -601,6 +654,162 @@
           "type": "string"
         }
       ]
+    },
+    "SidebarGroup": {
+      "description": "One group's own settings. A part left out follows the sidebar's; a part\nthe group has no use for (a tree, for the tags) is ignored.",
+      "properties": {
+        "add_row": {
+          "default": null,
+          "description": "The row that adds to the group (\"New group\", \"Add network place\").\nShown by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cards": {
+          "default": null,
+          "description": "The group in a card of its own.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "counts": {
+          "default": null,
+          "description": "How many items carry each tag. Shown by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "density": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarDensity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How tall the group's rows are."
+        },
+        "devices": {
+          "default": null,
+          "description": "The phones and cameras under the drives. Shown by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "drive_label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DriveLabel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How a drive is named."
+        },
+        "drive_usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DriveUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How full each drive is."
+        },
+        "frequent_limit": {
+          "default": null,
+          "description": "Quick access: how many frequent folders at most, 1..=50. All by\ndefault.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "headers": {
+          "default": null,
+          "description": "The group under its name, which a click folds.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": null,
+          "description": "How many items the group lists at most, 1..=50. All by default.",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "order": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuickOrder"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Quick access: in which order."
+        },
+        "parents": {
+          "default": null,
+          "description": "Quick access: the folder each one is in, after its name. Off by\ndefault.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pins": {
+          "default": null,
+          "description": "The pin after the names of pinned folders. Shown by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "show": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuickShow"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Quick access: what it lists."
+        },
+        "tree": {
+          "default": null,
+          "description": "The drives open into their folders.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tree_lines": {
+          "default": null,
+          "description": "Lines down each level of the group's tree.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "SidebarSection": {
       "description": "A group of the sidebar.",
@@ -921,8 +1130,11 @@
       "default": {
         "background_tabs": false,
         "open_from_other_apps": "new-tab",
+        "open_in_prime_files": true,
         "restore_tabs": true,
         "reveal_from_other_apps": true,
+        "save_in_prime_files": true,
+        "save_preview": true,
         "split_direction": "vertical",
         "synced_panes": false
       },
@@ -1018,6 +1230,7 @@
         "drive_label": null,
         "drive_usage": null,
         "follow_folder": null,
+        "groups": {},
         "headers": null,
         "icons_only": null,
         "recent_count": null,
